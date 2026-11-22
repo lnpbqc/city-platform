@@ -177,7 +177,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_mixed_content_ignores_profile_and_retains_null_source_identity(self):
         road = feature('0', [[113, 23], [113.001, 23]])
-        poi = feature('1', [113.01, 23], amenity='hospital', name='医院')
+        poi = feature('1', [113.01, 23], amenity='hospital', name='市立医院')
         poi['geometry']['type'] = 'Point'
         ordinary = feature('2', [113.02, 23])
         ordinary['geometry']['type'] = 'Point'
@@ -220,6 +220,16 @@ class ServiceTests(unittest.TestCase):
         self.assertLess(output['1']['tippecanoe']['minzoom'], 16)
         self.assertEqual(output['0']['tippecanoe']['minzoom'], 0)
         self.assertFalse(output['0']['properties']['background_eligible'])
+
+    def test_poi_requires_valid_name_and_uses_language_fallback(self):
+        unnamed = feature('0', [113, 23], amenity='cafe', name='未命名 POI')
+        unnamed['geometry']['type'] = 'Point'
+        named = feature('1', [113.01, 23], amenity='cafe', name='Go Vegan', **{'name:zh': '未命名'})
+        named['geometry']['type'] = 'Point'
+        prepare(self.write_source([unnamed, named]), self.root, 'auto', lambda: None)
+        output = [json.loads(line) for line in (self.root / 'render.jsonl').read_text(encoding='utf8').splitlines()]
+        self.assertEqual([item['properties']['display_kind'] for item in output], ['point', 'poi'])
+        self.assertEqual(output[1]['properties']['name'], 'Go Vegan')
 
 
 if __name__ == '__main__':

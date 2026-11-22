@@ -120,7 +120,7 @@ class HttpTests(unittest.TestCase):
                 root = Path(temp)
                 store = Store(root)
                 payload = dict(key='fidelity', source_url='http://localhost/internal/render-source/a/1.0.0',
-                               asset_id='a', version='1.0.0', profile=profile, recipe='geojson-v4', source_mode='push')
+                               asset_id='a', version='1.0.0', profile=profile, recipe='geojson-v5', source_mode='push')
                 job = store.submit(payload)
                 directory = root / job['id']
                 directory.mkdir()
@@ -148,7 +148,7 @@ class HttpTests(unittest.TestCase):
                         error = source.hausdorff_distance(actual) * math.cos(math.radians(23))
                         self.assertLessEqual(error / meters_per_pixel, 1, (profile, zoom, item['__object']['object_id'], error))
                 self.assertTrue(manifest['contains_roads'])
-                self.assertEqual(manifest['recipe'], 'geojson-v4')
+                self.assertEqual(manifest['recipe'], 'geojson-v5')
 
     def test_push_source_waits_for_complete_stream_and_survives_restart(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -113,7 +113,10 @@ def test_poi_scale_semantics_do_not_remove_nearby_candidates(client):
     assert [f['properties']['name'] for f in far['features']] == ['某某大学']
     assert far['features'][0]['__display']['poi_category'] == '教育'
     nearby = client.post('/api/map/nearby',json={'layers':[reference(layer)],'longitude':121.5,'latitude':25}).json()
-    assert len(nearby['items']) == 3
+    assert len(nearby['items']) == 2
+    ordinary = client.post('/api/map/nearby',json={'layers':[reference(layer)],'longitude':121.5,'latitude':25,
+                                                'display_kinds':['point']}).json()
+    assert [item['name'] for item in ordinary['items']] == ['学校']
 
 
 def test_road_level_ceiling_defaults_and_scale_intersection(client):

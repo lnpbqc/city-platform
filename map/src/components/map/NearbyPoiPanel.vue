@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { MapLayer, NearbyPoi, NearbyPointKind } from '../../layers/types'
-import { poiCategory, propertyText } from '../../map/poi'
+import { poiCategory, poiName } from '../../map/poi'
 const props = defineProps<{ items: NearbyPoi[]; layers: MapLayer[]; loading: boolean; error: string; unavailable: string[]; kinds: NearbyPointKind[] }>()
 const emit = defineEmits<{ select: [item: NearbyPoi]; close: []; retry: []; 'update:kinds': [kinds: NearbyPointKind[]] }>()
 function toggleKind(kind: NearbyPointKind, checked: boolean) {
@@ -23,7 +23,7 @@ function toggleKind(kind: NearbyPointKind, checked: boolean) {
       <p v-if="!items.length" role="status">1 公里内暂无符合类型的点。</p>
       <ol v-else>
         <li v-for="item in items" :key="`${item.layer_id}:${item.object_id}`"><button @click="emit('select', item)">
-          <strong>{{ item.name || propertyText(item.properties, 'name:zh', '名称', 'name') || `${item.display_kind === 'point' ? '普通点' : '未命名 POI'} · ${item.object_id}` }}</strong>
+          <strong>{{ poiName(item.properties) || `${item.display_kind === 'point' ? '普通点' : '未命名 POI'} · ${item.object_id}` }}</strong>
           <span>{{ item.display_kind === 'point' ? '普通点' : poiCategory(item.properties) }} · {{ item.distance_m < 1000 ? `${Math.round(item.distance_m)} m` : `${(item.distance_m / 1000).toFixed(2)} km` }}</span>
           <small>{{ layers.find(layer => layer.id === item.layer_id)?.name || item.layer_id }}</small>
         </button></li>

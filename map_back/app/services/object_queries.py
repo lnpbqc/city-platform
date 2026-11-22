@@ -19,6 +19,8 @@ def _available(session: Session, asset: Asset, version: str):
     state = session.get(ObjectIndex, (asset.id, version))
     if state is None or state.status != "ready":
         raise ApiProblem(409, "OBJECT_INDEX_UNAVAILABLE", state.error if state else "该资产尚未建立本地对象索引")
+    from app.services.object_index import ensure_display_summary
+    ensure_display_summary(session, asset.id, version)
 
 
 def snapshot_layers(session: Session, query: ObjectFilters):
@@ -90,6 +92,13 @@ def _conditions(session: Session, query: ObjectFilters):
         filters.append(SpatialObject.asset_version == version)
     else:
         filters.append(SpatialObject.asset_version == Asset.current_version)
+    if not identity:
+        from app.services.object_index import ensure_display_summary
+        states = select(ObjectIndex.asset_id, ObjectIndex.asset_version).join(Asset, Asset.id == ObjectIndex.asset_id).where(
+            ObjectIndex.status == 'ready', Asset.status == 'active')
+        states = states.where(ObjectIndex.asset_version == version if version else ObjectIndex.asset_version == Asset.current_version)
+        for asset_id, asset_version in session.execute(states):
+            ensure_display_summary(session, asset_id, asset_version)
     if query.type:
         filters.append(SpatialObject.type == query.type)
     if query.q and query.q.strip():

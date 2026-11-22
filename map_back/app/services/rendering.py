@@ -18,7 +18,7 @@ from app.database import SessionLocal, STORAGE_DIR
 from app.models import Asset, AssetVersion, Layer, ObjectIndex, SpatialObject, TimeSeriesSnapshot
 from app.models.render import RenderJob
 
-RECIPE = 'geojson-v4'
+RECIPE = 'geojson-v5'
 RENDER_DIR = STORAGE_DIR / 'renders'
 logger = logging.getLogger('city.renders')
 

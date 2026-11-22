@@ -5,7 +5,7 @@ import { X, Info } from '@lucide/vue'
 import UiTooltip from '../common/UiTooltip.vue'
 import type { Selection } from '../../layers/types'
 import { timeLabel } from '../../temporal/temporal'
-import { poiAddress, poiCategory, propertyText, roadLevel } from '../../map/poi'
+import { poiAddress, poiCategory, poiName, propertyText, roadLevel } from '../../map/poi'
 const props = defineProps<{ selection: Selection | null; embedded?: boolean; category?: string; source?: string }>()
 const emit = defineEmits<{ close: [] }>()
 const object = computed(() => props.selection?.object)
@@ -45,7 +45,7 @@ function valueText(value: unknown) {
       </button></UiTooltip>
     </header>
     <span v-if="!embedded" class="inspector-type">对象属性</span>
-    <h2>{{ isModel ? modelTitle : isPoi || isRoad ? object?.name || propertyText(properties, 'name', '名称', '名稱', 'name:zh') || selection.title : object?.name ?? selection.title }}</h2>
+    <h2>{{ isModel ? modelTitle : isPoi ? poiName(properties) || selection.title : isRoad ? object?.name || propertyText(properties, 'name', '名称', '名稱', 'name:zh') || selection.title : object?.name ?? selection.title }}</h2>
     <template v-if="isModel">
       <dl class="object-fields">
         <template v-if="object">

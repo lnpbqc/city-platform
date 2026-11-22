@@ -2,6 +2,17 @@
 import re
 
 
+def poi_name(properties):
+    for key in ('name:zh', '名称', '名稱', 'name'):
+        value = properties.get(key)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        name = value.strip()
+        if not re.fullmatch(r'未命名(?:\s*POI)?|其他|餐馆|餐厅|商店|学校|医院|停车场|图书馆|酒店|便利店|卫生间|restaurant|cafe|shop|school|hospital|parking|library|hotel|toilets|atm|\d+', name, re.I):
+            return name
+    return ''
+
+
 def poi_style(properties, meters_per_pixel):
     def text(*keys):
         return next((properties[key].strip() for key in keys if isinstance(properties.get(key), str) and properties[key].strip()), '')
@@ -31,8 +42,6 @@ def poi_style(properties, meters_per_pixel):
         category, priority, maximum_scale = '公共服务', 65, 20
         if re.search(r'toilets|drinking_water|waste|recycling', raw):
             priority, maximum_scale = 15, 1
-    name = text('name:zh', '名称', '名稱', 'name')
-    if re.fullmatch(r'未命名(?:\s*POI)?|其他|餐馆|餐厅|商店|学校|医院|停车场|图书馆|酒店|便利店|卫生间|restaurant|cafe|shop|school|hospital|parking|library|hotel|toilets|atm|\d+', name, re.I):
-        name = ''
+    name = poi_name(properties)
     return {'category': category, 'priority': priority, 'name': name,
             'eligible': bool(name) and meters_per_pixel <= maximum_scale}

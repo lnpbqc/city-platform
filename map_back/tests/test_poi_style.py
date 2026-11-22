@@ -17,3 +17,11 @@ def test_unnamed_and_generic_never_become_background_labels():
     for name in ['', '未命名 POI', 'restaurant', '餐馆', '12345']:
         assert not poi_style({'name': name, 'amenity': 'restaurant'}, .5)['eligible']
     assert poi_style({'name': 'English', 'name:zh': '中文专名'}, 1)['name'] == '中文专名'
+
+
+def test_invalid_preferred_names_fall_back_to_next_valid_field():
+    properties = {'name:zh': '未命名 POI', '名称': '餐馆', '名稱': '123', 'name': 'River Cafe', 'amenity': 'cafe'}
+    assert poi_style(properties, 1)['name'] == 'River Cafe'
+    assert poi_style(properties, 1)['eligible']
+    properties['名稱'] = ' 河畔咖啡 '
+    assert poi_style(properties, 1)['name'] == '河畔咖啡'

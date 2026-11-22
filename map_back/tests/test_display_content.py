@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from sqlalchemy import update
+from sqlalchemy import event, select, update
 
 from app.database import SessionLocal
 from app.models import ObjectIndex, SpatialObject, TimeSeriesSnapshot
@@ -111,6 +111,89 @@ def test_existing_index_backfills_without_original_file(client):
         session.commit()
 
 
+def test_old_nonempty_summary_is_upgraded_once_without_geometry_body(client, monkeypatch):
+    layer = upload(client, [feature('Point', [121.5, 25], amenity='cafe') for _ in range(501)] + [
+        feature('LineString', [[121.5 + i / 100000, 25] for i in range(2000)], highway='primary')])
+    identity, version = layer['asset_id'], layer['asset_version']
+    with SessionLocal() as session:
+        state = session.get(ObjectIndex, (identity, version))
+        assert state.display_rule_version == 2
+        state.display_rule_version = None
+        state.display_summary = dict(poi=501, point=0, road=1, geometry=0, empty=0, normalized=7)
+        session.execute(update(SpatialObject).where(SpatialObject.asset_id == identity).values(display_kind='poi'))
+        original = session.execute(select(SpatialObject.id, SpatialObject.asset_version).where(SpatialObject.asset_id == identity)).all()
+        session.commit()
+    from app.database import FILES_DIR, engine
+    (FILES_DIR / identity / 'data.geojson').unlink()
+    def no_raw(*args, **kwargs):
+        raise AssertionError('must use the existing index')
+    monkeypatch.setattr('app.services.object_index.published_files', no_raw)
+    statements = []
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        with SessionLocal() as session:
+            summary = ensure_display_summary(session, identity, version)
+            assert summary == dict(poi=0, point=501, road=1, geometry=0, empty=0, normalized=7)
+            session.commit()
+        projections = [sql for sql in statements if sql.lstrip().upper().startswith('SELECT') and 'spatial_objects' in sql]
+        assert projections and all('json_extract(spatial_objects.geometry,' in sql for sql in projections)
+        assert all('spatial_objects.geometry,' not in sql.replace('json_extract(spatial_objects.geometry,', '') for sql in projections)
+        statements.clear()
+        with SessionLocal() as session:
+            assert ensure_display_summary(session, identity, version) == summary
+        assert not any('spatial_objects' in sql for sql in statements)
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+    with SessionLocal() as session:
+        assert session.execute(select(SpatialObject.id, SpatialObject.asset_version).where(SpatialObject.asset_id == identity)).all() == original
+        assert session.get(ObjectIndex, (identity, version)).display_rule_version == 2
+
+
+def test_legacy_kinds_are_upgraded_for_detail_list_and_default_nearby(client):
+    layer = upload(client, [feature('Point', [121.5, 25], amenity='cafe'),
+                            feature('Point', [121.501, 25], amenity='cafe', **{'name:zh': '餐馆', 'name': 'River Cafe'})])
+    items = client.get('/api/objects', params={'layer_id': layer['id']}).json()['items']
+    unnamed = next(row['object_id'] for row in items if not row['name'])
+    named = next(row['object_id'] for row in items if row['name'])
+    def reset():
+        with SessionLocal() as session:
+            session.execute(update(ObjectIndex).where(ObjectIndex.asset_id == layer['asset_id']).values(display_rule_version=None))
+            session.execute(update(SpatialObject).where(SpatialObject.asset_id == layer['asset_id']).values(display_kind='poi'))
+            session.commit()
+    for endpoint in [f'/api/objects/{unnamed}', f'/api/map/objects/{unnamed}']:
+        reset()
+        response = client.get(endpoint)
+        assert response.status_code == 200, response.text
+        assert response.json()['display_kind'] == 'point'
+        with SessionLocal() as session:
+            assert session.get(ObjectIndex, (layer['asset_id'], layer['asset_version'])).display_rule_version == 2
+    reset()
+    assert next(row for row in client.get('/api/objects').json()['items'] if row['object_id'] == unnamed)['display_kind'] == 'point'
+    reset()
+    reference = dict(layer_id=layer['id'], asset_id=layer['asset_id'], version=layer['asset_version'])
+    response = client.post('/api/map/nearby', json=dict(layers=[reference], longitude=121.5, latitude=25))
+    assert response.status_code == 200, response.text
+    assert [row['object_id'] for row in response.json()['items']] == [named]
+    assert response.json()['items'][0]['display_kind'] == 'poi'
+    with SessionLocal() as session:
+        assert session.get(ObjectIndex, (layer['asset_id'], layer['asset_version'])).display_rule_version == 2
+
+
+def test_failed_query_rolls_back_lazy_index_upgrade(client):
+    layer = upload(client, [feature('Point', [121.5, 25], amenity='cafe')])
+    with SessionLocal() as session:
+        session.execute(update(ObjectIndex).where(ObjectIndex.asset_id == layer['asset_id']).values(display_rule_version=None))
+        session.execute(update(SpatialObject).where(SpatialObject.asset_id == layer['asset_id']).values(display_kind='poi'))
+        session.commit()
+    response = client.get('/api/objects', params={'layer_id': layer['id'], 'focus_id': 'missing'})
+    assert response.status_code == 404
+    with SessionLocal() as session:
+        assert session.get(ObjectIndex, (layer['asset_id'], layer['asset_version'])).display_rule_version is None
+        assert session.scalar(select(SpatialObject.display_kind).where(SpatialObject.asset_id == layer['asset_id'])) == 'poi'
+
+
 def test_invalid_geometry_reports_identity(client):
     item = feature('LineString', [[121, 25]], name='短线')
     item['id'] = 'way/123'
@@ -122,7 +205,8 @@ def test_invalid_geometry_reports_identity(client):
 
 def test_semantic_geometry_rules():
     import pytest
-    assert classify({'type': 'Point'}, {'fclass': 'restaurant'}) == 'poi'
+    assert classify({'type': 'Point'}, {'fclass': 'restaurant'}) == 'point'
+    assert classify({'type': 'Point'}, {'fclass': 'restaurant', 'name': '河畔餐厅'}) == 'poi'
     with pytest.raises(ValueError, match='几何类型'):
         normalize_geometry({'type': 'Unknown', 'coordinates': []})
     with pytest.raises(ValueError, match='crs'):
@@ -131,7 +215,7 @@ def test_semantic_geometry_rules():
     assert normalize_geometry(collection) == (collection, 0)
     assert classify({'type': 'Point'}, {'highway': 'primary'}) == 'point'
     assert classify({'type': 'LineString'}, {'highway': 'primary'}) == 'road'
-    assert classify({'type': 'MultiPoint'}, {'shop': 'bakery'}) == 'poi'
+    assert classify({'type': 'MultiPoint'}, {'shop': 'bakery'}) == 'point'
     assert normalize_geometry({'type': 'MultiLineString', 'coordinates': [[], []]}) == (None, 2)
 
 

@@ -75,7 +75,7 @@ GeoJSON 使用现有上传接口，`category` 只表示目录分组，文件可�
 
 ## 图层、资产与引用
 
-目录参数 `campus=university-town|huangpu` 选择默认资源，默认大学城。切换校区共用默认图层状态，替换对应资产绑定。`category` 为 1 至 80 字的分组名称，原样返回。图层、固定资产版本及资产输出增加只读 `display_summary`，分别统计 `poi/road/point/geometry/empty`，`normalized` 记录清理的空成员数量。对象输出的 `display_kind` 和视野响应的 `__display.kind` 使用相同类型。
+目录参数 `campus=university-town|huangpu` 选择默认资源，默认大学城。切换校区共用默认图层状态，替换对应资产绑定。`category` 为 1 至 80 字的分组名称，原样返回。图层、固定资产版本及资产输出增加只读 `display_summary`，分别统计 `poi/road/point/geometry/empty`，`normalized` 记录清理的空成员数量。对象输出的 `display_kind` 和视野响应的 `__display.kind` 使用相同类型。POI 要求地点语义及有效名称；名称按 `name:zh/名称/名稱/name` 顺序跳过空白和占位值，无名地点归为普通点。索引内部记录识别规则版本，旧记录从已有索引分批更新，不改变对象或资产身份。
 
 地图状态字段为 `map_attached/map_visible/map_opacity`。目录状态接口的 `order` 是从 0 开始的完整目录目标位置，较小值显示更靠前；后台原子重排。排序仅支持已核对的二维 GeoJSON，三维瓦片、拉伸面、含 Z 几何及未知远端资源返回 `orderable=false`，调整顺序返回 422。
 

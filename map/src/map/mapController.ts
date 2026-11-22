@@ -17,6 +17,8 @@ import {
   ColorMaterialProperty,
   PolylineOutlineMaterialProperty,
   ConstantProperty,
+  CallbackProperty,
+  BillboardGraphics,
   ConstantPositionProperty,
   VerticalOrigin,
   HorizontalOrigin,
@@ -56,6 +58,8 @@ import { simulationGeometry } from '../simulation/simulationGeometry.ts'
 import type { NetworkRecord, RunResult } from '../simulation/simulationTypes'
 import type { TimeSeriesRecord } from '../temporal/temporalTypes'
 import { temporalColor } from '../temporal/temporal.ts'
+import { createMarkerOcclusion } from './markerOcclusion.ts'
+import { markerEyeOffset, circleMarkerImage } from './markerDepth.ts'
 import { poiCategory, poiIcon, poiName, pointStyle, roadLevel, roadDisplayLevel } from './poi.ts'
 import { layoutPois, type PoiAnchor } from './poiLayout.ts'
 import { calibrationFrame, calibrationMatrix } from './tilesCalibration.ts'
@@ -212,6 +216,60 @@ export function createMapController(
   const replayEntities = new Map<string, { entity: Entity; position: ConstantPositionProperty; elevated: boolean }>()
   let simulationPick: ((identity: string) => void) | undefined
 
+  const symbolEntities = () => [...viewer.entities.values, ...[...entries.values()].flatMap(entry =>
+    entry.resource instanceof GeoJsonDataSource ? entry.resource.entities.values : [])]
+    .filter(entity => entity.billboard || entity.point || entity.label)
+  const markerOcclusion = createMarkerOcclusion(viewer.scene, {
+    symbols: symbolEntities,
+    ready: () => viewer.dataSourceDisplay.update(viewer.clock.currentTime),
+    active: entity => viewer.entities.values.includes(entity) || [...entries.values()].some(entry =>
+      entry.resource instanceof GeoJsonDataSource && entry.resource.entities.values.includes(entity)),
+    hasModels: () => [...entries].some(([layer, entry]) => layer.attached && layer.visible &&
+      (entry.resource instanceof Cesium3DTileset || entry.resource instanceof GeoJsonDataSource && !!entry.buildings?.items.length)),
+  })
+  const circleSymbols = new WeakMap<Entity, { size: number; stroke: string; outline: number }>()
+  function prepareMarker(entity: Entity) {
+    const time = viewer.clock.currentTime
+    if (entity.point) {
+      const value = <T,>(property: { getValue?: (time: typeof viewer.clock.currentTime) => T } | T | undefined, fallback: T): T =>
+        (property && typeof property === 'object' && 'getValue' in property ? property.getValue?.(time) : property) as T ?? fallback
+      const size = value(entity.point.pixelSize, 1)
+      const outline = value(entity.point.outlineWidth, 0)
+      const stroke = value(entity.point.outlineColor, Color.BLACK).toCssColorString()
+      circleSymbols.set(entity, { size, stroke, outline })
+      entity.billboard = new BillboardGraphics({
+        image: circleMarkerImage(size, value(entity.point.color, Color.WHITE).toCssColorString(), stroke, outline),
+        width: size + outline * 2, height: size + outline * 2,
+        heightReference: value(entity.point.heightReference, HeightReference.NONE),
+        verticalOrigin: VerticalOrigin.CENTER, horizontalOrigin: HorizontalOrigin.CENTER,
+      })
+      entity.point = undefined
+    }
+    if (!entity.billboard) return
+    const billboard = entity.billboard
+    billboard.disableDepthTestDistance = new ConstantProperty(0)
+    billboard.eyeOffset = new CallbackProperty((time, result: Cartesian3 | undefined) => {
+      const position = entity.position?.getValue(time)
+      result ??= new Cartesian3()
+      if (!position || !markerOcclusion.allowed(entity, position,
+        billboard.heightReference?.getValue(time) === HeightReference.CLAMP_TO_TERRAIN,
+        entity === selectedOverlay || entity === pointMarker || entity === tilesCalibration?.marker))
+        return Cartesian3.clone(Cartesian3.ZERO, result)
+      const size = Math.max(billboard.width?.getValue(time) ?? 1, billboard.height?.getValue(time) ?? 1)
+      return markerEyeOffset(viewer.scene, position, size,
+        billboard.heightReference?.getValue(time) === HeightReference.CLAMP_TO_TERRAIN, result)
+    }, false)
+    if (entity.label) {
+      entity.label.eyeOffset = billboard.eyeOffset
+      entity.label.disableDepthTestDistance = new ConstantProperty(0)
+    }
+  }
+  function addEntity(options: NonNullable<ConstructorParameters<typeof Entity>[0]>) {
+    const entity = viewer.entities.add(options)
+    prepareMarker(entity)
+    return entity
+  }
+
   function showReplay(positions: { baseline: number[] | null; blocked: number[] | null }) {
     if (!alive) return
     for (const role of ['baseline', 'blocked'] as const) {
@@ -227,13 +285,13 @@ export function createMapController(
       if (current) {
         current.position.setValue(value)
         if (current.elevated !== elevated) {
-          current.entity.point!.heightReference = new ConstantProperty(reference)
+          current.entity.billboard!.heightReference = new ConstantProperty(reference)
           current.entity.label!.heightReference = new ConstantProperty(reference)
           current.elevated = elevated
         }
       } else {
         const position = new ConstantPositionProperty(value)
-        const entity = viewer.entities.add({ position, properties: { simulation_role: `replay_${role}` },
+        const entity = addEntity({ position, properties: { simulation_role: `replay_${role}` },
           point: { pixelSize: role === 'baseline' ? 17 : 10, color: Color.fromCssColorString(role === 'baseline' ? '#2563eb' : '#f59e0b'),
             outlineColor: Color.WHITE, outlineWidth: 2, heightReference: reference },
           label: { text: role === 'baseline' ? '基准' : '阻断后', font: '12px sans-serif', heightReference: reference,
@@ -256,7 +314,7 @@ export function createMapController(
     const geometry = simulationGeometry(network, blocked, result)
     const point = (coordinates: number[]) => Cartesian3.fromDegrees(coordinates[0]!, coordinates[1]!, coordinates[2] ?? 0)
     const add = (options: NonNullable<ConstructorParameters<typeof Entity>[0]>, edgeId?: string) => {
-      const entity = viewer.entities.add(options)
+      const entity = addEntity(options)
       simulationEntities.push(entity)
       if (edgeId) simulationEdges.set(entity, edgeId)
       return entity
@@ -341,7 +399,7 @@ export function createMapController(
           scene.pickTranslucentDepth = previous
         }
         if (!surface) return
-        pick.marker = viewer.entities.add({
+        pick.marker = addEntity({
           position: surface,
           point: { pixelSize: 10, color: Color.fromCssColorString('#f59e0b'), outlineColor: Color.WHITE, outlineWidth: 2 },
         })
@@ -365,7 +423,10 @@ export function createMapController(
     }
     if (entity.point) set(entity.point, 'color', new ConstantProperty(color.withAlpha(opacity)))
     if (entity.billboard) {
-      set(entity.billboard, 'image', new ConstantProperty(`data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="${colorText}" stroke="white" stroke-width="3"/></svg>`)}`))
+      const circle = circleSymbols.get(entity)
+      set(entity.billboard, 'image', new ConstantProperty(circle
+        ? circleMarkerImage(circle.size, colorText, circle.stroke, circle.outline)
+        : `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="${colorText}" stroke="white" stroke-width="3"/></svg>`)}`))
       set(entity.billboard, 'color', new ConstantProperty(Color.WHITE.withAlpha(opacity)))
     }
   }
@@ -537,7 +598,7 @@ export function createMapController(
       || layer.asset_id !== object.asset.asset_id || layer.asset_version !== object.asset.version) return
     selectedOverlayLayer = layerId!
     selectedOverlayObject = object
-    selectedOverlay = viewer.entities.add({
+    selectedOverlay = addEntity({
       id: `selected-poi-${object.object_id}`,
       position: Cartesian3.fromDegrees(object.coordinates[0]!, object.coordinates[1]!, 0),
       point: { pixelSize: 15, color: Color.fromCssColorString('#f59e0b'), outlineColor: Color.WHITE, outlineWidth: 3,
@@ -609,10 +670,10 @@ export function createMapController(
   function drawDraft(points: MapPoint[]) {
     clearDraft()
     const positions = points.map(point => Cartesian3.fromDegrees(point.longitude, point.latitude))
-    if (positions.length > 1) draftEntities.push(viewer.entities.add({ polyline: {
+    if (positions.length > 1) draftEntities.push(addEntity({ polyline: {
       positions, width: 3, clampToGround: true, material: Color.fromCssColorString('#f5a400'),
     } }))
-    for (const position of positions) draftEntities.push(viewer.entities.add({ position,
+    for (const position of positions) draftEntities.push(addEntity({ position,
       point: { pixelSize: 6, color: Color.fromCssColorString('#f5a400'), heightReference: HeightReference.CLAMP_TO_TERRAIN, disableDepthTestDistance: 0 } }))
     viewer.scene.requestRender()
   }
@@ -909,7 +970,7 @@ export function createMapController(
 
   function showPoint(point: MapPoint) {
     if (pointMarker) viewer.entities.remove(pointMarker)
-    pointMarker = viewer.entities.add({
+    pointMarker = addEntity({
       position: Cartesian3.fromDegrees(point.longitude, point.latitude, 0),
       point: {
         pixelSize: 16,
@@ -1048,6 +1109,7 @@ export function createMapController(
     const target = terrainEnabled && worldTerrain ? worldTerrain : flatTerrain
     if (!alive || viewer.terrainProvider === target) return false
     viewer.terrainProvider = target
+    markerOcclusion.invalidate()
     viewer.scene.requestRender()
     return true
   }
@@ -1117,6 +1179,7 @@ export function createMapController(
         modelPick.marker = undefined
       }
       tileset.modelMatrix = matrix
+      markerOcclusion.invalidate()
       viewer.scene.requestRender()
     }
     if (baked) {
@@ -1202,10 +1265,10 @@ export function createMapController(
     highlightObjects(null, [])
     onPick(null)
     const position = new ConstantPositionProperty(pivot)
-    const marker = viewer.entities.add({
+    const marker = addEntity({
       position,
       point: { pixelSize: 15, color: Color.fromCssColorString('#1676e8'), outlineColor: Color.WHITE,
-        outlineWidth: 3, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+        outlineWidth: 3 },
     })
     tilesCalibration = { layer, tileset, baseline, position, marker, callbacks, coordinates: calibrationFrame(pivot),
       offsets: { east: 0, north: 0, up: 0, yaw: 0, pitch: 0, roll: 0 }, terrain: terrainEnabled,
@@ -1221,6 +1284,7 @@ export function createMapController(
     if (!matrix) return null
     editing.offsets = { ...offsets }
     editing.tileset.modelMatrix = matrix
+    markerOcclusion.invalidate()
     editing.position.setValue(Matrix4.multiplyByPoint(editing.coordinates.frame,
       new Cartesian3(offsets.east, offsets.north, offsets.up), new Cartesian3()))
     viewer.scene.requestRender()
@@ -1365,6 +1429,7 @@ export function createMapController(
     stopCalibrationDrag()
     tilesCalibration = undefined
     editing.tileset.modelMatrix = editing.baseline
+    markerOcclusion.invalidate()
     viewer.entities.remove(editing.marker)
     if (alive) viewer.scene.requestRender()
     const entry = entries.get(editing.layer)
@@ -1401,6 +1466,7 @@ export function createMapController(
         polygon.closeBottom = new ConstantProperty(true)
       }
       buildings.placed = terrain
+      markerOcclusion.invalidate()
       return true
     }
     return false
@@ -1425,6 +1491,7 @@ export function createMapController(
     await Promise.all([...entries].map(([layer, entry]) => refreshEntryBuildings(layer, entry)))
   }
   async function setTerrain(enabled: boolean) {
+    markerOcclusion.invalidate()
     const changed = terrainEnabled !== enabled
     terrainEnabled = enabled
     if (enabled) await basemapReady
@@ -1447,6 +1514,7 @@ export function createMapController(
   }
 
   function appearance(layer: MapLayer) {
+    markerOcclusion.invalidate()
     const viewportEntry = entries.get(layer)
     if (!layer.visible && tilesCalibration?.layer === layer) endTilesCalibration(true)
     if (!layer.visible && modelPick?.layer === layer) { highlightObjects(null, []); onPick(null) }
@@ -1537,6 +1605,7 @@ export function createMapController(
   }
 
   function remove(layer: MapLayer) {
+    markerOcclusion.invalidate()
     if (tilesCalibration?.layer === layer) endTilesCalibration(true)
     if (selectedOverlayLayer === layer.id) clearSelectedOverlay()
     if (highlightLayerId === layer.id) { highlightObjects(null, []); onPick(null) }
@@ -1610,6 +1679,7 @@ export function createMapController(
           pixelOffset: new Cartesian2(12, 0), horizontalOrigin: HorizontalOrigin.LEFT, verticalOrigin: VerticalOrigin.CENTER,
         })
       }
+      prepareMarker(entity)
       if (entity.polyline) {
         if ((styles.get(entity.id?.split('_')[0] ?? '')?.kind ?? displayKind({ type: 'LineString' }, properties)) === 'road')
           styleRoad(entity, layer, styles.get(entity.id?.split('_')[0] ?? '')?.road_rank)
@@ -1692,7 +1762,7 @@ export function createMapController(
       let data: import('../layers/types').MapViewportResult | undefined
       let usedTiles = false
       let tileFailure = ''
-      if (entry.render?.status === 'succeeded' && entry.render.recipe === 'geojson-v4' && entry.render.url && typeof Worker !== 'undefined') {
+      if (entry.render?.status === 'succeeded' && entry.render.recipe === 'geojson-v5' && entry.render.url && typeof Worker !== 'undefined') {
         try {
           if (!entry.tiles) {
             const { TileViewport: Client } = await import('./tileViewport.ts')
@@ -1849,14 +1919,18 @@ export function createMapController(
         }), pending.loadProgress.addEventListener((requests, processing) => {
           if (!current() || layer.status === 'error') return
           layer.progress = null
+          markerOcclusion.invalidate()
           layer.loadPhase = requests || processing ? `待下载 ${requests}，处理中 ${processing}` : '当前视野内容已就绪'
         }), pending.initialTilesLoaded.addEventListener(() => {
           if (!current() || layer.status === 'error') return
+          markerOcclusion.invalidate()
           layer.status = 'ready'; layer.progress = 100; layer.loadPhase = '当前视野内容已就绪'
         }))
+        if (pending.tileLoad) entry.cleanup.push(pending.tileLoad.addEventListener(() => markerOcclusion.invalidate()))
         entry.cleanup.push(pending.tileVisible.addEventListener((tile: Cesium3DTile) => {
           if (modelPick?.layer === layer && modelPick.tile === tile) paintModelFeature(modelPick)
         }), pending.tileUnload.addEventListener((tile: Cesium3DTile) => {
+          markerOcclusion.invalidate()
           const pick = modelPick
           if (!pick || pick.layer !== layer || pick.tile !== tile) return
           restoreModelFeature(pick)
@@ -2178,6 +2252,7 @@ export function createMapController(
     showSimulation(null)
     showReplay({ baseline: null, blocked: null })
     alive = false
+    markerOcclusion.destroy()
     cancelDisplayFlight()
     pickVersion++
     roadPickAbort?.abort()

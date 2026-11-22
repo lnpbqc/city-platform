@@ -141,7 +141,7 @@ def test_road_display_keeps_clipped_vertices_without_changing_original(client, m
 
 
 def test_nearby_cross_layer_limit_antimeridian_and_validation(client):
-    first = upload(client, [point(str(i), x=179.999 + i * 0.00001, y=0) for i in range(21)])
+    first = upload(client, [point(f'地点{i}', x=179.999 + i * 0.00001, y=0) for i in range(21)])
     second = upload(client, [point('cross-date-line', x=-179.9999, y=0)])
     body = {'layers': [reference(first), reference(second)], 'longitude': -180, 'latitude': 0}
     result = client.post('/api/map/nearby', json=body)

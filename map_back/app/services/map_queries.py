@@ -369,4 +369,5 @@ def detail(identity: str, session: Session):
     if record is None:
         raise ApiProblem(404, 'OBJECT_NOT_FOUND', '对象不存在')
     _available(session, session.get(Asset, record['asset_id']), record['asset_version'])
+    record['display_kind'] = session.scalar(select(SpatialObject.display_kind).where(SpatialObject.id == identity))
     return light_output(record)

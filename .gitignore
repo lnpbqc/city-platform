@@ -10,6 +10,7 @@ __pycache__/
 /.codex/
 /.aws/
 /.pi/
+/.tmp/
 /*.max
 /*.fbx
 /*.rar

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { MapLayer, Selection } from '../../layers/types'
-import { poiAddress, poiCategory, propertyText } from '../../map/poi'
+import { poiAddress, poiCategory, poiName, propertyText } from '../../map/poi'
 
 const props = defineProps<{ selection: Selection | null; layer?: MapLayer; distance?: number; editPoi?: boolean }>()
 const emit = defineEmits<{ close: []; back: []; editPoi: [] }>()
 const object = computed(() => props.selection?.object)
 const properties = computed(() => object.value?.properties ?? props.selection?.properties ?? {})
-const name = computed(() => object.value?.name || propertyText(properties.value, 'name', '名称', '名稱', 'name:zh') || props.selection?.title || '未命名 POI')
+const name = computed(() => poiName(properties.value) || props.selection?.title || '未命名 POI')
 const source = computed(() => propertyText(properties.value, 'source', '来源', '数据来源') || props.layer?.source || (object.value?.semantic_source === 'manual' ? '人工维护' : '未提供'))
 const phone = computed(() => propertyText(properties.value, 'phone', 'contact:phone', '电话', '電話', 'tel'))
 const hours = computed(() => propertyText(properties.value, 'opening_hours', '营业时间', '營業時間'))

@@ -12,7 +12,7 @@ from app.services.builtin_assets import BUILTIN_LAYERS, CAMPUS_KEYS, builtin_ass
 from app.models import Asset, AssetVersion, ObjectIndex, SpatialObject
 from app.services.geojson_stream import members, check_cancel
 from app.services.spatial import area_m2, parse_geometry, representative_coordinates
-from app.services.display_rules import KINDS, classify, normalize_geometry
+from app.services.display_rules import DISPLAY_RULE_VERSION, KINDS, classify, normalize_geometry
 
 
 def object_id(asset_id: str, version: str, feature_index: int):
@@ -148,7 +148,8 @@ def index_asset(session: Session, asset: Asset, version: AssetVersion | None = N
     elif asset.status != "active":
         return None
     state = ObjectIndex(asset_id=asset.id, asset_version=version.version, status=status, error=error,
-                        display_summary=summary if status == "ready" else None)
+                        display_summary=summary if status == "ready" else None,
+                        display_rule_version=DISPLAY_RULE_VERSION if status == "ready" else None)
     session.add(state)
     session.flush()
     return state
@@ -157,17 +158,17 @@ def index_asset(session: Session, asset: Asset, version: AssetVersion | None = N
 def ensure_display_summary(session, asset_id, version):
     """Backfill once from indexed geometries, including expired raw sources."""
     state = session.get(ObjectIndex, (asset_id, version))
-    if not state or state.status != 'ready' or state.display_summary is not None:
+    if not state or state.status != 'ready' or (state.display_rule_version == DISPLAY_RULE_VERSION and state.display_summary is not None):
         return state.display_summary if state else None
     summary = {kind: 0 for kind in KINDS}
-    summary['normalized'] = 0
-    rows = session.execute(select(SpatialObject.id, SpatialObject.geometry, SpatialObject.properties)
+    summary['normalized'] = (state.display_summary or {}).get('normalized', 0)
+    rows = session.execute(select(SpatialObject.id, func.json_extract(SpatialObject.geometry, '$.type').label('geometry_type'), SpatialObject.properties)
         .where(SpatialObject.asset_id == asset_id, SpatialObject.asset_version == version)
         .execution_options(yield_per=500))
     batch = []
     for row in rows:
         check_cancel(None)
-        kind = classify(row.geometry, row.properties)
+        kind = classify({'type': row.geometry_type} if row.geometry_type else None, row.properties)
         summary[kind] += 1
         batch.append({'id': row.id, 'display_kind': kind})
         if len(batch) == 500:
@@ -176,6 +177,7 @@ def ensure_display_summary(session, asset_id, version):
     if batch:
         session.execute(update(SpatialObject), batch)
     state.display_summary = summary
+    state.display_rule_version = DISPLAY_RULE_VERSION
     session.flush()
     return summary
 

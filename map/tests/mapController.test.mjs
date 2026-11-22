@@ -2,7 +2,7 @@ import { beforeEach, mock, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
-  Cartesian3 as Vector, Cartographic as Wgs84Cartographic, Color, EasingFunction, Ellipsoid, IntersectionTests, Resource,
+  BillboardGraphics, CallbackProperty, Cartesian3 as Vector, Cartographic as Wgs84Cartographic, Color, EasingFunction, Ellipsoid, IntersectionTests, Resource,
   Math as Wgs84Math, Matrix3, Matrix4 as RootMatrix, PerspectiveFrustum, Plane, Quaternion, Ray, Transforms,
 } from 'cesium'
 
@@ -173,6 +173,7 @@ class Viewer {
     remove: (resource) => this.resources.delete(resource),
   }
   constructor() {
+    this.scene.camera = this.camera
     viewer = this
   }
   async flyTo(resource, options) {
@@ -231,6 +232,7 @@ mock.module('cesium', {
     Resource,
     EasingFunction,
     IntersectionTests,
+    Ray,
     Plane,
     Transforms,
     Ion: {},
@@ -285,6 +287,8 @@ mock.module('cesium', {
     ColorMaterialProperty,
     PolylineOutlineMaterialProperty: class { constructor(options) { Object.assign(this, options) } },
     ConstantProperty,
+    BillboardGraphics,
+    CallbackProperty,
     DistanceDisplayCondition: class { constructor(near, far) { Object.assign(this, { near, far }) } },
     LabelGraphics: class { constructor(options) { Object.assign(this, options); if (options.text) this.text = new ConstantProperty(options.text) } },
     ConstantPositionProperty,
@@ -1248,7 +1252,7 @@ test('time updates reuse dynamic entities, preserve zero, hide missing and keep 
   layer.opacity = 0.4
   controller.appearance(layer)
   assert.equal(entity.show, true)
-  assert.equal(entity.point.color.value.alpha, 0.4)
+  assert.equal(entity.billboard.color.value.alpha, 0.4)
   assert.equal(source.entities.values[0], entity)
   assert.equal(viewer.resources.size, 1)
   controller.showTemporal(layer, null)
@@ -2348,7 +2352,7 @@ test('grouped tile roads pick original segments using the fixed render key', asy
   t.after(() => { controller.destroy(); globalThis.Worker = previousWorker })
   Object.assign(layer, { id: 'roads', name: 'Roads', category: '道路', source: '', asset_id: 'asset', asset_version: '1',
     object_count: 2, builtin: true, url: '/data-files/asset/data.geojson',
-    render: { status: 'succeeded', recipe: 'geojson-v4', profile: 'roads', key: 'a'.repeat(64), url: '/archive.pmtiles' } })
+    render: { status: 'succeeded', recipe: 'geojson-v5', profile: 'roads', key: 'a'.repeat(64), url: '/archive.pmtiles' } })
   let pickBody, hideBackground = false, selectedResource, selectedFeature
   const tileData = () => hideBackground ? {type:'FeatureCollection',features:[],truncated:false} : ({
     type: 'FeatureCollection', features: [{ type: 'Feature', id: 'displaygroup',
@@ -2414,7 +2418,7 @@ for (const reason of ['obsolete-recipe', 'tile-budget']) {
     t.after(() => { controller.destroy(); if (previousWorker === undefined) delete globalThis.Worker; else globalThis.Worker = previousWorker })
     Object.assign(layer, { id: 'roads', name: 'Roads', category: '道路', source: '', asset_id: 'asset', asset_version: '1',
       object_count: 1, builtin: true, url: '/data-files/asset/data.geojson',
-      render: { status: 'succeeded', profile: 'roads', recipe: reason === 'obsolete-recipe' ? 'geojson-v1' : 'geojson-v4',
+      render: { status: 'succeeded', profile: 'roads', recipe: reason === 'obsolete-recipe' ? 'geojson-v1' : 'geojson-v5',
         key: 'a'.repeat(64), url: '/archive.pmtiles' } })
     let workers = 0, views = 0
     globalThis.Worker = class {
@@ -2439,3 +2443,32 @@ for (const reason of ['obsolete-recipe', 'tile-budget']) {
     assert.deepEqual(geoSource.features[0].geometry.coordinates, coordinates)
   })
 }
+
+test('selected and editing circles use finite camera bias without changing their coordinates', async () => {
+  const { controller } = setup()
+  controller.goToPoint({ longitude: 113, latitude: 23 })
+  const marker = viewer.entities.values[0]
+  assert.equal(marker.point, undefined)
+  assert.ok(marker.billboard)
+  assert.equal(marker.billboard.width.getValue(), 22)
+  assert.equal(marker.billboard.disableDepthTestDistance.getValue(), 0)
+  assert.ok(marker.billboard.eyeOffset)
+  assert.deepEqual(marker.position, { longitude: 113, latitude: 23, height: 0 })
+  controller.clearPoint()
+  assert.equal(viewer.entities.values.length, 0)
+  controller.destroy()
+})
+
+test('POI labels share their icon depth bias and retain the label layout', async () => {
+  const { controller, layer } = setup()
+  const data = new GeoJsonDataSource()
+  const entity = { id: 'named', billboard: {}, properties: { getValue: () => ({ name: '咖啡', amenity: 'cafe' }) } }
+  data.entities.values = [entity]
+  const loading = controller.load(layer)
+  geoRequest.resolve(data)
+  await loading
+  assert.equal(entity.label.eyeOffset, entity.billboard.eyeOffset)
+  assert.equal(entity.label.disableDepthTestDistance.getValue(), 0)
+  assert.deepEqual(entity.label.pixelOffset, new Cartesian2(12, 0))
+  controller.destroy()
+})

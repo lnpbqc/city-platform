@@ -31,7 +31,7 @@ from app.services.display_rules import classify, normalize_geometry, point_cell,
 from app.services.road_style import RANK, classification, road_groups, signature
 
 TOOL_VERSION = '2.79.0'
-RECIPE = 'geojson-v4'
+RECIPE = 'geojson-v5'
 MAX_ZOOM = 16
 logger = logging.getLogger(__name__)
 

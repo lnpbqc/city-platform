@@ -1,10 +1,11 @@
 """Content-based display rules shared by indexing, viewport queries and tiling."""
 import math
 
-from app.services.poi_style import poi_style
+from app.services.poi_style import poi_name, poi_style
 from app.services.road_style import RANK
 
 KINDS = ('poi', 'road', 'point', 'geometry', 'empty')
+DISPLAY_RULE_VERSION = 2
 POI_KEYS = ('amenity', 'shop', 'tourism', 'railway', 'aeroway', 'leisure', 'historic')
 POINT_HIGHWAYS = {'bus_stop', 'platform', 'elevator', 'rest_area', 'services'}
 
@@ -52,7 +53,8 @@ def classify(geometry, properties):
     if kind in ('Point', 'MultiPoint'):
         semantic = any(isinstance(properties.get(key), str) and properties[key].strip() for key in POI_KEYS)
         named_category = any(properties.get(key) for key in ('category', '类别', '類別', 'fclass')) and poi_style(properties, 0)['category'] != '其他'
-        return 'poi' if semantic or named_category or properties.get('highway') in POINT_HIGHWAYS or properties.get('object_type') == 'poi' else 'point'
+        place = semantic or named_category or properties.get('highway') in POINT_HIGHWAYS or properties.get('object_type') == 'poi'
+        return 'poi' if place and poi_name(properties) else 'point'
     if kind in ('LineString', 'MultiLineString'):
         road = str(properties.get('highway') or properties.get('fclass') or '').lower() in RANK
         return 'road' if road or properties.get('object_type') == 'road' else 'geometry'

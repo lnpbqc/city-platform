@@ -6,9 +6,20 @@ const roadValues = new Set(('motorway trunk primary motorway_link trunk_link pri
 const poiKeys = ['amenity', 'shop', 'tourism', 'railway', 'aeroway', 'leisure', 'historic']
 const pointHighways = new Set(['bus_stop', 'platform', 'elevator', 'rest_area', 'services'])
 
+export function poiName(properties: Record<string, unknown>) {
+  for (const key of ['name:zh', '名称', '名稱', 'name']) {
+    const value = properties[key]
+    if (typeof value !== 'string') continue
+    const name = value.trim()
+    if (name && !/^(?:未命名(?:\s*POI)?|其他|餐馆|餐厅|商店|学校|医院|停车场|图书馆|酒店|便利店|卫生间|restaurant|cafe|shop|school|hospital|parking|library|hotel|toilets|atm|\d+)$/i.test(name)) return name
+  }
+  return ''
+}
+
 export function displayKind(geometry: GeometryDocument | null | undefined, properties: Record<string, unknown> = {}): DisplayKind {
   if (!geometry) return 'empty'
   if (geometry.type === 'Point' || geometry.type === 'MultiPoint') {
+    if (!poiName(properties)) return 'point'
     const category = ['category', '类别', '類別', 'fclass'].map(key => properties[key]).find(value => typeof value === 'string' && value.trim()) || ''
     const named = /餐饮|餐飲|restaurant|cafe|food|bar|pub|住宿|hotel|hostel|motel|guest_house|医疗|醫療|hospital|clinic|pharmacy|doctors|dentist|教育|school|university|college|kindergarten|library|交通|parking|station|bus|fuel|airport|购物|購物|商|mall|supermarket|convenience|shop|文旅|景点|景點|attraction|museum|viewpoint|park|garden|artwork|historic|memorial|monument|公共|police|fire_station|post_office|townhall|community_centre|toilets|drinking_water|waste|recycling/i.test(String(category))
     return poiKeys.some(key => typeof properties[key] === 'string' && String(properties[key]).trim())

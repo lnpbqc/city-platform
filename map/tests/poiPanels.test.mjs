@@ -43,4 +43,8 @@ test('nearby panel distinguishes empty, loading, failure and unavailable layers'
   const ordinary = await render({ kinds: ['point'], items: [{ object_id: 'node/42', display_kind: 'point', properties: {}, distance_m: 3, layer_id: 'external' }] })
   assert.match(ordinary, /普通点.*node\/42/)
   assert.doesNotMatch(ordinary, /未命名 POI/)
+  const named = await render({ items: [{ object_id: 'named', display_kind: 'poi', name: '未命名 POI',
+    properties: { 'name:zh': '未命名', name: 'Go Vegan' }, distance_m: 10, layer_id: 'external' }] })
+  assert.match(named, /Go Vegan/)
+  assert.doesNotMatch(named, /未命名/)
 })

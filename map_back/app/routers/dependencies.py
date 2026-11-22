@@ -14,7 +14,9 @@ def get_query_session(session: SessionDep):
     # in one read snapshot when another request deletes an unreferenced asset.
     if session.bind.dialect.name == "sqlite" and not session.in_transaction():
         session.execute(text("BEGIN"))
-    return session
+    yield session
+    # Persist any lazy index upgrades after the complete query snapshot is read.
+    session.commit()
 
 
 QuerySessionDep = Annotated[Session, Depends(get_query_session)]

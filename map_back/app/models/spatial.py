@@ -12,6 +12,7 @@ class ObjectIndex(Base):
     status: Mapped[str] = mapped_column(String(16))
     error: Mapped[str] = mapped_column(String(1000), default="")
     display_summary: Mapped[dict | None] = mapped_column(JSON)
+    display_rule_version: Mapped[int | None] = mapped_column(Integer)
 
 
 class SpatialObject(Base):

@@ -1,4 +1,5 @@
-import { hasPois, pointWeight } from './displayRules.ts'
+import { hasPois, pointWeight, poiName } from './displayRules.ts'
+export { poiName } from './displayRules.ts'
 import type { GeometryDocument, MapLayer } from '../layers/types'
 import { Utensils, ShoppingBag, HeartPulse, GraduationCap, TrainFront, BedDouble, Landmark, Building2, MapPin, type LucideIcon, type LucideIconData } from '@lucide/vue'
 import type { VNode } from 'vue'
@@ -37,10 +38,6 @@ export function poiCategory(properties: Record<string, unknown>) {
   if (/文旅|景点|景點|attraction|museum|viewpoint|park|garden|artwork|historic|memorial|monument/.test(category)) return '文旅'
   if (/公共|police|fire_station|post_office|townhall|community_centre|toilets|drinking_water|waste|recycling/.test(category)) return '公共服务'
   return '其他'
-}
-export function poiName(properties: Record<string, unknown>) {
-  const name = propertyText(properties, 'name:zh', '名称', '名稱', 'name').trim()
-  return /^(?:未命名(?:\s*POI)?|其他|餐馆|餐厅|商店|学校|医院|停车场|图书馆|酒店|便利店|卫生间|restaurant|cafe|shop|school|hospital|parking|library|hotel|toilets|atm|\d+)$/i.test(name) ? '' : name
 }
 
 export function pointStyle(properties: Record<string, unknown>, kind: string, mpp: number) {
