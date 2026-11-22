@@ -1,7 +1,5 @@
-import hashlib
 import json
 import math
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -24,40 +22,25 @@ def bounds_for(tmp_path, volume, transform=None):
     return build_metadata(tmp_path, files, "tileset.json", "3dtiles")["bounds"]
 
 
-def test_nested_files_have_streamed_hashes_and_stable_manifest(tmp_path, monkeypatch):
+def test_nested_files_have_size_only_manifest_without_reading_binary(tmp_path, monkeypatch):
     files = write(tmp_path, {"type": "FeatureCollection", "features": []})
     (tmp_path / "nested").mkdir()
     payload = b"0123456789" * 150000
     (tmp_path / "nested" / "模型.glb").write_bytes(payload)
     files.insert(0, {"path": "nested/模型.glb", "size": len(payload)})
-
-    def no_whole_file_read(*args, **kwargs):
-        raise AssertionError("文件哈希应使用分块读取")
-
-    monkeypatch.setattr(Path, "read_bytes", no_whole_file_read)
     original_open = Path.open
 
-    @contextmanager
-    def bounded_open(path, mode="r", *args, **kwargs):
-        with original_open(path, mode, *args, **kwargs) as stream:
-            if "b" in mode:
-                original_read = stream.read
+    def guarded_open(path, mode="r", *args, **kwargs):
+        assert path.suffix != ".glb", "生成元数据不得读取二进制内容"
+        return original_open(path, mode, *args, **kwargs)
 
-                def bounded_read(size=-1):
-                    assert 0 < size < len(payload), "二进制文件读取必须指定有限分块"
-                    return original_read(size)
-
-                stream.read = bounded_read
-            yield stream
-
-    monkeypatch.setattr(Path, "open", bounded_open)
+    monkeypatch.setattr(Path, "open", guarded_open)
     metadata = build_metadata(tmp_path, files, "data.geojson", "geojson")
     assert [item["path"] for item in metadata["files"]] == ["data.geojson", "nested/模型.glb"]
-    assert metadata["files"][1] == {"path": "nested/模型.glb", "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
-    encoded = json.dumps(metadata["files"], ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    assert metadata["sha256"] == hashlib.sha256(encoded).hexdigest()
+    assert metadata["files"][1] == {"path": "nested/模型.glb", "size": len(payload)}
+    assert all(set(item) == {"path", "size"} for item in metadata["files"])
+    assert "sha256" not in metadata
     assert build_metadata(tmp_path, list(reversed(files)), "data.geojson", "geojson") == metadata
-    assert (tmp_path / "nested" / "模型.glb").stat().st_size == len(payload)
 
 
 def test_geojson_uses_all_point_line_polygon_and_collection_coordinates(tmp_path):
@@ -121,7 +104,7 @@ def test_box_bounds_include_north_face_and_bottom_face_centres(tmp_path):
     assert bounds["north"] >= 45.44981934478846
 
 
-def test_real_campus_sample_is_in_guangzhou_and_hashes_all_files():
+def test_real_campus_sample_is_in_guangzhou_and_lists_all_files():
     root = Path(__file__).resolve().parents[2] / "map/public/samples/university-town/buildings"
     files = [{"path": path.relative_to(root).as_posix(), "size": path.stat().st_size} for path in root.rglob("*") if path.is_file()]
     result = build_metadata(root, files, "tileset.json", "3dtiles")
@@ -159,8 +142,9 @@ def test_unregistered_or_invalid_tiles_bounds_are_null(tmp_path, volume, transfo
     assert bounds_for(tmp_path, volume, transform) is None
 
 
-def test_unknown_format_still_hashes_all_files(tmp_path):
+def test_unknown_format_still_lists_all_files(tmp_path):
     files = write(tmp_path, {"anything": "retained"}, "other.json")
     result = build_metadata(tmp_path, files, "other.json", "unknown")
     assert result["bounds"] is None
-    assert result["files"][0]["sha256"]
+    assert result["files"] == files
+    assert "sha256" not in result

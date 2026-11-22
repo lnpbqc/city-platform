@@ -5,12 +5,13 @@ from fastapi import APIRouter
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from app.services.assets import delete_asset, prepare_download
+from app.services.assets import delete_asset, prepare_download, lock_catalog
 from app.errors import ApiProblem
 from app.schemas.assets import AssetDetail, ReconcileOutput
 from app.routers.dependencies import SessionDep
 from app.services import asset_maintenance
 from app.services.tiles_download import download_version, stream_zip
+from app.models import Asset
 
 router = APIRouter()
 
@@ -32,6 +33,10 @@ def remove_asset(asset_id: str, session: SessionDep):
 
 @router.get("/api/assets/{asset_id}/download")
 def download_asset(asset_id: str, session: SessionDep):
+    lock_catalog(session)
+    asset = session.get(Asset, asset_id)
+    if asset is not None and asset.type == '3dtiles' and asset.source_kind != 'external':
+        return _tiles_zip(session, asset_id)
     target, filename, media_type, temporary = prepare_download(session, asset_id)
     return FileResponse(target, filename=filename, media_type=media_type,
                         background=BackgroundTask(shutil.rmtree, temporary))

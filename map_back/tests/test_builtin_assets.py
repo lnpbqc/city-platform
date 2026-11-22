@@ -33,7 +33,7 @@ def test_builtin_registration_is_idempotent_with_stable_ids_urls_and_no_copy(cli
                 asset = session.get(Asset, identity)
                 assert asset.entry_url == f"/samples/{campus}/{layer['filename']}"
                 assert asset.source_kind == "default" and asset.protected is True
-                assert session.get(AssetVersion, (identity, "1.0.0")).sha256
+                assert session.get(AssetVersion, (identity, "1.0.0")).file_manifest
     assert set(FILES_DIR.iterdir()) == before
 
 
@@ -49,7 +49,8 @@ def test_default_detail_has_only_its_own_dataset_and_real_metadata(client, layer
     result = detail.json()
     assert result["status"] == "active"
     assert {item["path"] for item in result["files"]} == expected_paths
-    assert {item["path"] for item in result["file_checksums"]} == expected_paths
+    assert all(set(item) == {"path", "size"} for item in result["files"])
+    assert "file_checksums" not in result and "sha256" not in result
     assert result["file_count"] == len(expected_paths)
     assert result["bounds"] is not None
 
@@ -110,14 +111,14 @@ def test_reconcile_keeps_defaults_active_and_pinned_without_storage_directories(
     identity = builtin_assets.builtin_asset_id("university-town", "demo-points")
     with SessionLocal() as session:
         asset = session.get(Asset, identity)
-        digest = session.get(AssetVersion, (identity, "1.0.0")).sha256
+        manifest = session.get(AssetVersion, (identity, "1.0.0")).file_manifest
         session.add(Layer(id="old-default", name="默认登记", category="专题", type="geojson", url=asset.entry_url,
                           asset_id=identity, asset_version="1.0.0"))
         session.commit()
         reconcile(session)
         assert session.get(Asset, identity).status == "active"
         assert session.get(Layer, "old-default").asset_version == "1.0.0"
-        assert session.get(AssetVersion, (identity, "1.0.0")).sha256 == digest
+        assert session.get(AssetVersion, (identity, "1.0.0")).file_manifest == manifest
         assert asset_record(session, asset)["byte_size"] > 0
     assert not (FILES_DIR / identity).exists()
 
@@ -154,7 +155,7 @@ def test_default_path_helper_rejects_id_or_entry_mismatch(client):
         builtin_assets.builtin_asset_files("00000000-0000-0000-0000-000000000000", "/samples/university-town/water-points.geojson")
 
 
-def test_reconcile_detects_default_changes_without_replacing_fingerprint(client, monkeypatch):
+def test_reconcile_detects_default_size_changes_without_replacing_manifest(client, monkeypatch):
     register()
     identity = builtin_assets.builtin_asset_id("university-town", "demo-points")
     from app.services import assets
@@ -162,12 +163,12 @@ def test_reconcile_detects_default_changes_without_replacing_fingerprint(client,
 
     def changed(*args, **kwargs):
         result = original(*args, **kwargs)
-        result["sha256"] = "0" * 64
+        result["files"] = [{**item, "size": item["size"] + 1} for item in result["files"]]
         return result
 
     with SessionLocal() as session:
-        digest = session.get(AssetVersion, (identity, "1.0.0")).sha256
+        manifest = session.get(AssetVersion, (identity, "1.0.0")).file_manifest
         monkeypatch.setattr(assets, "build_metadata", changed)
         reconcile(session)
         assert session.get(Asset, identity).status == "unsafe"
-        assert session.get(AssetVersion, (identity, "1.0.0")).sha256 == digest
+        assert session.get(AssetVersion, (identity, "1.0.0")).file_manifest == manifest

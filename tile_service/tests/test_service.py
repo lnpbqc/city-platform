@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tile_service.service import Settings, Store, check_source_url, prepare
+from tile_service.service import Settings, Store, check_source_url, prepare, source_metadata
 
 
 def feature(identity, coords, **props):
@@ -234,3 +234,12 @@ class ServiceTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_source_metadata_identifies_asset_version_without_hash():
+    headers = {'X-Source-Asset-Id': 'asset', 'X-Source-Version': '1.0.0', 'X-Feature-Count': '3'}
+    assert source_metadata(headers, 'asset', '1.0.0') == ('asset', '1.0.0', 3)
+    for key, value in [('X-Source-Asset-Id', 'other'), ('X-Source-Version', '2.0.0'), ('X-Feature-Count', '-1')]:
+        import pytest
+        with pytest.raises(ValueError):
+            source_metadata({**headers, key: value}, 'asset', '1.0.0')

@@ -1,21 +1,20 @@
 """Stream a coherent 3D Tiles ZIP using bounded chunks and ZIP64 support."""
-import hashlib
 import os
 import shutil
 from urllib.parse import quote
 from zipfile import ZIP_DEFLATED, ZipFile
+from time import perf_counter
 
-from app.errors import ApiProblem
+from app.errors import ApiProblem, logger
 from app.models import Asset, AssetVersion
-from app.services.assets import calibrated_parts, directory, local_parts, lock_catalog, tiles_zip_filename, version_directory, version_file
-from app.database import FILES_DIR
-from app.services.builtin_assets import builtin_asset_location
+from app.services.assets import lock_catalog, tiles_zip_filename, published_location, version_file
 from app.services.tiles_calibration import temporary_tile_directory
 
 CHUNK_SIZE = 1024 * 1024
 
 
 def download_version(session, asset_id, version=None, *, revision=None, snapshot=True):
+    started = perf_counter()
     lock_catalog(session)
     asset = session.get(Asset, asset_id)
     if asset is None:
@@ -35,24 +34,20 @@ def download_version(session, asset_id, version=None, *, revision=None, snapshot
     files = record.file_manifest
     temporary = None
     try:
-        if calibrated_parts(record.entry_url):
-            identity, revision, entry = calibrated_parts(record.entry_url)
-            if (identity, revision) != (asset_id, version):
-                raise ValueError("模型版本入口与记录不一致")
-            root = version_directory(asset_id, version)
-        elif asset.source_kind == "default":
-            root, entry = builtin_asset_location(asset_id, record.entry_url)
-        else:
-            identity, entry = local_parts(record.entry_url)
-            if identity != asset_id:
-                raise ValueError("模型版本入口与记录不一致")
-            root = directory(FILES_DIR, asset_id)
+        root, entry = published_location(asset, record.entry_url)
         if not any(item["path"] == entry for item in files):
             raise ValueError("入口不在资产清单中")
         filename = quote(tiles_zip_filename(asset))
+        version_file(root, entry)
+        headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{filename}", "Cache-Control": "no-store"}
+        if not snapshot:
+            logger.info('download asset_id=%s stage=preflight duration_ms=%.2f', asset_id, (perf_counter() - started) * 1000)
+            return None, files, headers
         temporary = temporary_tile_directory("tiles-download-")
         for item in files:
             source = version_file(root, item["path"])
+            if source.stat().st_size != item['size']:
+                raise ValueError(f"模型文件大小与清单不一致：{item['path']}")
             target = temporary / item["path"]
             target.parent.mkdir(parents=True, exist_ok=True)
             if asset.source_kind == "default":
@@ -65,21 +60,8 @@ def download_version(session, asset_id, version=None, *, revision=None, snapshot
         raise ApiProblem(409, "ASSET_CONTENT_CHANGED", "无法读取已发布的模型文件") from error
     finally:
         session.rollback()
-    try:
-        for item in files:
-            path = item["path"]
-            with version_file(temporary, path).open("rb") as source:
-                if (os.fstat(source.fileno()).st_size != item["size"] or
-                        hashlib.file_digest(source, "sha256").hexdigest() != item["sha256"]):
-                    raise ValueError("模型文件与清单不一致")
-    except (OSError, ValueError) as error:
-        shutil.rmtree(temporary, ignore_errors=True)
-        raise ApiProblem(409, "ASSET_CONTENT_CHANGED", f"模型文件无法通过校验：{path}") from error
-    if not snapshot:
-        shutil.rmtree(temporary, ignore_errors=True)
-        temporary = None
-    return temporary, files, {"Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
-                              "Cache-Control": "no-store"}
+    logger.info('download asset_id=%s stage=snapshot duration_ms=%.2f', asset_id, (perf_counter() - started) * 1000)
+    return temporary, files, headers
 
 
 class _ZipOutput:
@@ -104,17 +86,15 @@ def stream_zip(root, files):
     with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=1, allowZip64=True) as archive:
         for item in files:
             path = item["path"]
-            digest = hashlib.sha256()
             length = 0
             with (version_file(root, path).open("rb") as source,
                   archive.open(path, "w", force_zip64=item["size"] >= 2**31 - 1) as target):
                 while chunk := source.read(CHUNK_SIZE):
-                    digest.update(chunk)
                     length += len(chunk)
                     target.write(chunk)
                     if len(output.pending) >= CHUNK_SIZE:
                         yield output.drain()
-            if length != item["size"] or digest.hexdigest() != item["sha256"]:
+            if length != item["size"]:
                 raise ValueError(f"模型文件与已发布版本不一致：{path}")
             if len(output.pending) >= CHUNK_SIZE:
                 yield output.drain()

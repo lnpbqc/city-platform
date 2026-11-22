@@ -24,7 +24,7 @@ def worker_source(asset_id: str, version: str, session: SessionDep,
     snapshot = render_assets.require_snapshot(session, asset_id, version)
     from app.services.geojson_snapshot import iter_export
     return StreamingResponse(iter_export(asset_id, version, identified=True), media_type='application/geo+json',
-        headers={'X-Snapshot-Sha256': snapshot.sha256, 'X-Feature-Count': str(snapshot.feature_count)})
+        headers={'X-Source-Asset-Id': asset_id, 'X-Source-Version': version, 'X-Feature-Count': str(snapshot.feature_count)})
 
 
 @router.get('/api/assets/{asset_id}/versions/{version}/geojson')

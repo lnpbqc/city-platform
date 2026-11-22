@@ -1,6 +1,5 @@
-"""Read-only file checksums and geographic bounds for published assets."""
+"""File paths, sizes and geographic bounds for published assets."""
 
-import hashlib
 import itertools
 import json
 import math
@@ -188,23 +187,9 @@ def _merge_longitude(left, right):
     return merged[(index + 1) % len(merged)][0] - 180, merged[index][1] - 180
 
 
-def manifest_digest(manifest: list[dict]) -> str:
-    payload = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
 def build_metadata(root: Path, files: list[dict], entry_relative: str, kind: str, *, include_bounds: bool = True) -> dict:
-    manifest = []
-    for item in sorted(files, key=lambda value: value["path"]):
-        digest = hashlib.sha256()
-        size = 0
-        with (root / item["path"]).open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                from app.services.geojson_stream import check_cancel
-                check_cancel(None)
-                digest.update(chunk)
-                size += len(chunk)
-        manifest.append({"path": item["path"], "size": size, "sha256": digest.hexdigest()})
+    manifest = [{"path": item["path"], "size": item["size"]}
+                for item in sorted(files, key=lambda value: value["path"])]
     bounds = None
     if include_bounds and kind in ("geojson", "3dtiles"):
         try:
@@ -235,4 +220,4 @@ def build_metadata(root: Path, files: list[dict], entry_relative: str, kind: str
                     bounds = _tiles_bounds(document)
         except (OSError, ValueError, TypeError, OverflowError, RecursionError):
             bounds = None
-    return {"files": manifest, "sha256": manifest_digest(manifest), "bounds": bounds}
+    return {"files": manifest, "bounds": bounds}

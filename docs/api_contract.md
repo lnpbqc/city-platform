@@ -22,7 +22,7 @@
 | 地图轻量详情 | `GET /api/map/objects/{id}` | 地点卡片属性及坐标，避免传输完整线面几何 |
 | 资产 | `POST /api/assets/register` | 登记 HTTP(S) 或已有受管入口，重复位置返回 409 |
 | 资产 | `GET /api/assets`、`GET /api/assets/{id}` | 列表、元信息、文件清单及引用 |
-| 资产版本 | `GET /api/assets/{id}/versions`、`GET /api/assets/{id}/versions/{version}` | 固定版本及指纹 |
+| 资产版本 | `GET /api/assets/{id}/versions`、`GET /api/assets/{id}/versions/{version}` | 固定版本及文件清单 |
 | 资产 | `DELETE /api/assets/{id}`、`GET /api/assets/{id}/download` | 按引用保护删除，或下载完整资源 |
 | 资产对账 | `POST /api/assets/reconcile` | 刷新受管文件目录快照 |
 | 统计 | `GET /api/stats/overview` | 资产、对象、运行、容量、类型和七天新增统计 |
@@ -95,7 +95,7 @@ GeoJSON 使用现有上传接口，`category` 只表示目录分组，文件可�
 
 资产响应以 `current_version` 表示当前版本，图层以 `asset_version` 固定绑定。改名或扫描保持既有绑定。版本状态为 `ready/missing/unsafe`；旧资产状态为 `active/deleting/delete_error/missing/unsafe`，其中 `active` 对应可用版本 `ready`。
 
-`file_checksums` 保存逐文件大小与 SHA-256；资产 `sha256` 是按相对路径排序的 `[{path,size,sha256},...]` 清单经规范 JSON 序列化后的摘要。路径分隔符为 `/`，外部未知内容为 null。发布后的指纹保持不变；扫描发现内容变化标为 unsafe，下载核对源文件及输出快照。
+资产详情及版本响应的 `files=[{path,size}]` 保存相对文件路径与字节数，路径分隔符为 `/`；外部资产返回空清单。资产来源由资产 ID、版本及 3D Tiles 的 `revision` 标识，扫描和下载检查文件清单与大小。
 
 `bounds` 为 WGS84 西、南、东、北及可选高程，跨日期变更线允许 west 大于 east。统计只计算可测得的本地容量；对象数取可用资产当前版本，同资产多个登记计一次，历史版本元信息保留。
 
@@ -249,10 +249,10 @@ GeoJSON 对象 ID 由资产 ID、版本和原始 Feature 序号生成 UUID5；�
 | `POST /api/map/road-groups` | 接收图层引用、`render_key` 和最多 2,000 个原始 `object_ids`，返回对应的 `groups=[{group_id,object_ids}]`；用于框选原始路段后高亮合并显示线，校验资产版本归属 |
 | `GET /api/stats/storage` | 返回源文件、显示产物、数据库和临时文件的物理空间分项，与事务一致的目录统计分开读取 |
 
-导出保留 GeoJSON 语义，不保证与上传文件字节一致。内部输入的 `__object` 仅用于传输对象身份；原要素中同名的用户数据仍保留在完整快照及公开导出中。未知或不可用版本返回 404 `ASSET_VERSION_NOT_FOUND`，尚无已验证完整快照返回 409 `SNAPSHOT_UNAVAILABLE`；内部凭据缺失或错误返回 401。
+导出保留 GeoJSON 语义，不保证与上传文件字节一致。内部输入通过 `X-Source-Asset-Id`、`X-Source-Version` 和 `X-Feature-Count` 响应头标识来源与要素数，`__object` 仅用于传输对象身份；原要素中同名的用户数据仍保留在完整快照及公开导出中。未知或不可用版本返回 404 `ASSET_VERSION_NOT_FOUND`，尚无已验证完整快照返回 409 `SNAPSHOT_UNAVAILABLE`；内部凭据缺失或错误返回 401。
 
 显示描述包含 `key/status/stage/error/profile/recipe/manifest/url/byte_size/source_state/source_expires_at`。只有 `status=succeeded` 时提供归档 URL。显示配置固定为版本化 recipe，同一来源版本、profile 和 recipe 复用任务；用户选择的道路显示等级不改变产物键。
 
-适用的本地上传普通 GeoJSON 首次成功发布显示产物后，设置七天原文件保留期。重试不延长该版本期限。清理前确认完整快照、显示产物和原文件指纹。失败、排队、迁移未验证或原文件指纹不符时保留原文件。默认资源、外部资源、建筑拉伸、时序和 3D Tiles 不参与自动清理。
+适用的本地上传普通 GeoJSON 首次成功发布显示产物后，设置七天原文件保留期。重试不延长该版本期限。清理前确认完整快照、显示产物及原文件路径与大小。失败、排队、迁移未验证或原文件清单不符时保留原文件。默认资源、外部资源、建筑拉伸、时序和 3D Tiles 不参与自动清理。
 
 清理后 `source_state=expired`。`GET /api/assets/{asset_id}/download` 返回 410 `SOURCE_EXPIRED`，完整 GeoJSON 导出、对象查询及 POI 编辑继续使用完整快照。原文件到期不将资产标记为 missing。使用规范化的 GeoJSON 版本入口作为图层 `url`，可以登记到该固定版本。删除资产仍受图层、场景和历史运行引用保护；成功删除会取消显示任务并清理正式产物。

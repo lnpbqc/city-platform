@@ -1,5 +1,4 @@
 """Publish calibrated local 3D Tiles in the original asset or as an independent copy."""
-import hashlib
 import json
 import os
 import shutil
@@ -8,17 +7,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
+from time import perf_counter
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import FILES_DIR, STORAGE_DIR
-from app.errors import ApiProblem
+from app.errors import ApiProblem, logger
 from app.models import Asset, AssetVersion, Layer
 from app.schemas.assets import TilesCalibrationInput
-from app.services.asset_metadata import _tiles_bounds, manifest_digest
+from app.services.asset_metadata import _tiles_bounds
 from app.services.assets import (
-    calibrated_parts, can_calibrate, directory, local_parts, lock_catalog, published_files, reject_link,
+    calibrated_parts, can_calibrate, directory, local_parts, lock_catalog, published_location, reject_link,
     set_calibrated_layer, valid_identity, version_directory, version_file, version_record,
 )
 from app.services.object_index import index_asset
@@ -62,15 +62,14 @@ def _stage(root, files, body, rewritten, staged):
                 target = staged / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(version_file(root, path), target)
-                with target.open("rb") as model_file:
-                    if hashlib.file_digest(model_file, "sha256").hexdigest() != record["sha256"]:
-                        raise ApiProblem(409, "ASSET_CONTENT_CHANGED", f"模型文件与资产校验不一致：{path}")
+                if target.stat().st_size != record['size']:
+                    raise ApiProblem(409, "ASSET_CONTENT_CHANGED", f"模型文件大小与清单不一致：{path}")
             manifest.append(record)
         else:
             target = staged / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(payload)
-            manifest.append({"path": path, "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()})
+            manifest.append({"path": path, "size": len(payload)})
     return manifest
 
 
@@ -123,20 +122,19 @@ def publish_calibration(session: Session, asset_id: str, body: TilesCalibrationI
 
     work = None
     discard_work = True
+    started = perf_counter()
     try:
         asset, version = _current(session, asset_id, body)
         transform = validate_matrix(body.matrix)
-        source, files, entry = published_files(asset, version.entry_url)
+        source, entry = published_location(asset, version.entry_url)
         prior = {item["path"]: item for item in version.file_manifest}
-        if {item["path"]: item["size"] for item in files} != {path: item["size"] for path, item in prior.items()}:
-            raise ApiProblem(409, "ASSET_CONTENT_CHANGED", "模型文件与当前资产清单不一致，请检查存储")
 
         def read(path):
             if path not in prior:
                 raise ValueError(f"缺少模型清单 {path}")
             payload = version_file(source, path).read_bytes()
-            if hashlib.sha256(payload).hexdigest() != prior[path]["sha256"]:
-                raise ApiProblem(409, "ASSET_CONTENT_CHANGED", f"模型清单与当前资产校验不一致：{path}")
+            if len(payload) != prior[path]['size']:
+                raise ApiProblem(409, "ASSET_CONTENT_CHANGED", f"模型清单大小与记录不一致：{path}")
             return payload
 
         session.rollback()
@@ -146,12 +144,16 @@ def publish_calibration(session: Session, asset_id: str, body: TilesCalibrationI
         bounds = _tiles_bounds(json.loads(rewritten[entry]))
         if bounds is None:
             raise ValueError("校准后的模型缺少有效的 WGS84 范围")
+        logger.info('calibration asset_id=%s stage=prepare duration_ms=%.2f', asset_id, (perf_counter() - started) * 1000)
         work = temporary_tile_directory("tiles-publish-")
         staged = work / "staged"
+        stage_started = perf_counter()
         manifest = _stage(source, prior, body, rewritten, staged)
+        logger.info('calibration asset_id=%s mode=%s stage=stage_files duration_ms=%.2f', asset_id, body.mode, (perf_counter() - stage_started) * 1000)
         size = sum(item["size"] for item in manifest)
 
         lock_catalog(session)
+        commit_started = perf_counter()
         asset, version = _current(session, asset_id, body)
         copying = body.mode == "copy"
         copied_dir = None
@@ -190,7 +192,7 @@ def publish_calibration(session: Session, asset_id: str, body: TilesCalibrationI
 
             version.revision += 1
             version.byte_size, version.file_count = size, len(manifest)
-            version.file_manifest, version.sha256, version.bounds = manifest, manifest_digest(manifest), bounds
+            version.file_manifest, version.bounds = manifest, bounds
             version.tiles_calibrated = True
             version.tiles_terrain_anchor = body.terrain_anchor.model_dump()
             asset.byte_size, asset.file_count = size, len(manifest)
@@ -203,6 +205,8 @@ def publish_calibration(session: Session, asset_id: str, body: TilesCalibrationI
             if not state or state.status != "ready":
                 raise ApiProblem(409, "TILES_INDEX_FAILED", "校准模型的索引生成失败")
             session.commit()
+            logger.info('calibration asset_id=%s stage=commit duration_ms=%.2f total_ms=%.2f', asset.id,
+                        (perf_counter() - commit_started) * 1000, (perf_counter() - started) * 1000)
         except Exception:
             discard_work = False
             if copied_dir:

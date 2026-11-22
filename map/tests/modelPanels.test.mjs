@@ -132,3 +132,23 @@ test('layer details expand independently and preserve action event payloads', as
     assert.deepEqual(events, [['toggle'], ['locate'], ['move', -1], ['opacity', 0.65], ['roadMaxLevel', 3], ['calibrate'], ['remove']])
   } finally { app.unmount() }
 })
+
+test('asset details show file paths and sizes without checksum placeholders', async () => {
+  const details = await component('../src/components/data/AssetDetails.vue')
+  const asset = {
+    id: 'model', name: '模型名称', type: '3dtiles', status: 'active', source_kind: 'upload',
+    current_version: '1.0.0', revision: 2, references: [], reference_count: 0,
+    files: [{ path: 'tileset.json', size: 256 }, { path: 'tiles/model.glb', size: 2048 }],
+  }
+  const html = await renderToString(createSSRApp(details, { asset, busy: false, error: '' }))
+  assert.match(html, /<th>路径<\/th><th>体积<\/th>/)
+  assert.match(html, /<td>tileset.json<\/td><td>256 B<\/td>/)
+  assert.match(html, /<td>tiles\/model.glb<\/td><td>2.0 KB<\/td>/)
+  assert.doesNotMatch(html, /SHA-256|checksum|校验和/)
+  assert.match(html, /下载完整 ZIP/)
+  const external = await renderToString(createSSRApp(details, {
+    asset: { ...asset, source_kind: 'external', files: [] }, busy: false, error: '',
+  }))
+  assert.match(external, /外部资源由浏览器直接加载，文件体积未知。/)
+  assert.doesNotMatch(external, /SHA-256|checksum|校验和/)
+})

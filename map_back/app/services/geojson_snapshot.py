@@ -1,5 +1,4 @@
 """Validated, version-scoped semantic source, independent of upload retention."""
-import hashlib
 import json
 
 from sqlalchemy import insert, select, update
@@ -13,11 +12,6 @@ BATCH_SIZE = 500
 
 def encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'), sort_keys=True)
-
-
-def _hash(digest, value):
-    digest.update(encode(value).encode('utf8'))
-    digest.update(b'\n')
 
 
 def feature_value(row):
@@ -53,59 +47,50 @@ def iter_members(session, asset_id, version):
 def ready_snapshot(session, asset_id, version):
     """Only the transactional full-content validator can mark a snapshot ready."""
     snapshot = session.get(GeoJSONSnapshot, (asset_id, version))
-    return snapshot if (snapshot and snapshot.validated and snapshot.feature_count >= 0
-                        and len(snapshot.sha256) == 64) else None
+    return snapshot if (snapshot and snapshot.validated and snapshot.feature_count >= 0) else None
 
 
 class SnapshotWriter:
     def __init__(self, session, asset_id, version, cancel=None):
         self.session, self.asset_id, self.version, self.cancel = session, asset_id, version, cancel
-        self.features_hash, self.members_hash = hashlib.sha256(), hashlib.sha256()
         self.count, self.member_count = 0, 0
         self.snapshot = GeoJSONSnapshot(asset_id=asset_id, asset_version=version,
-                                       feature_count=0, sha256='', validated=False)
+                                       feature_count=0, validated=False)
         session.add(self.snapshot)
         session.flush()
 
     def member(self, name, value):
-        _hash(self.members_hash, [name, value])
         self.session.execute(insert(GeoJSONMember).values(asset_id=self.asset_id, asset_version=self.version,
                              ordinal=self.member_count, name=name, value=value))
         self.member_count += 1
 
     def feature(self, feature):
-        _hash(self.features_hash, {**feature, 'geometry': feature.get('geometry'), 'properties': feature.get('properties')})
         self.count += 1
         return {'feature_members': {k: v for k, v in feature.items() if k not in ('type', 'geometry', 'properties')},
                 'properties_null': feature.get('properties') is None}
 
     def complete(self):
         self.session.flush()
-        features_hash, members_hash = hashlib.sha256(), hashlib.sha256()
-        for name, value in self.session.execute(select(GeoJSONMember.name, GeoJSONMember.value).where(
-                GeoJSONMember.asset_id == self.asset_id, GeoJSONMember.asset_version == self.version)
-                .order_by(GeoJSONMember.ordinal).execution_options(yield_per=BATCH_SIZE)):
-            check_cancel(self.cancel)
-            _hash(members_hash, [name, value])
-        count = 0
-        for row in iter_features(self.session, self.asset_id, self.version):
-            check_cancel(self.cancel)
-            if row.feature_index != count or row.feature_members is None:
-                raise ValueError('完整快照要素顺序无效')
-            _hash(features_hash, feature_value(row))
-            count += 1
-        if (count != self.count or features_hash.digest() != self.features_hash.digest()
-                or members_hash.digest() != self.members_hash.digest()):
-            raise ValueError('完整快照与原文件内容不一致')
-        self.snapshot.feature_count = count
-        self.snapshot.sha256 = hashlib.sha256(members_hash.digest() + features_hash.digest()).hexdigest()
+        for model, ordinal, expected in ((GeoJSONMember, GeoJSONMember.ordinal, self.member_count),
+                                         (SpatialObject, SpatialObject.feature_index, self.count)):
+            count = 0
+            for index in self.session.scalars(select(ordinal).where(
+                    model.asset_id == self.asset_id, model.asset_version == self.version)
+                    .order_by(ordinal).execution_options(yield_per=BATCH_SIZE)):
+                check_cancel(self.cancel)
+                if index != count:
+                    raise ValueError('完整快照要素或成员顺序无效')
+                count += 1
+            if count != expected:
+                raise ValueError('完整快照要素或成员数量不一致')
+        self.snapshot.feature_count = self.count
         self.snapshot.validated = True
         self.session.flush()
         return self.snapshot
 
 
 def ensure_snapshot(session, asset_id, version, *, cancel=None):
-    """Backfill legacy metadata only after raw bytes and indexed records agree.
+    """Backfill legacy metadata only after parsed features and indexed records agree.
 
     Caller owns commit/rollback. Failures never leave a partially trusted snapshot.
     """

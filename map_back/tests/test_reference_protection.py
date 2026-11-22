@@ -46,7 +46,7 @@ def test_mixed_references_keep_complete_details_but_count_each_owner_once(refere
     with SessionLocal() as session:
         first = session.get(AssetVersion, (identity, "1.0.0"))
         session.add(AssetVersion(asset_id=identity, version="2.0.0", entry_url=first.entry_url,
-            byte_size=first.byte_size, file_count=first.file_count, sha256=first.sha256,
+            byte_size=first.byte_size, file_count=first.file_count,
             file_manifest=deepcopy(first.file_manifest), bounds=deepcopy(first.bounds)))
         session.commit()
     old, new = layer_state(layer), layer_state(layer)

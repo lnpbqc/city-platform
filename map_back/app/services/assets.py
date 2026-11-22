@@ -1,6 +1,5 @@
 """Local, directory-scoped assets; external layer URLs are never fetched."""
 import json
-import hashlib
 from datetime import timezone
 import shutil
 import stat
@@ -10,7 +9,6 @@ from pathlib import Path, PurePosixPath
 from threading import Lock
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
-from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import HTTPException
 from sqlalchemy import select, text
@@ -296,6 +294,22 @@ def published_files(asset: Asset, entry_url: str | None = None):
     return directory(FILES_DIR, asset.id), files, parts[1] if parts else ""
 
 
+def published_location(asset: Asset, entry_url: str):
+    """Resolve a version's entry without walking the model directory."""
+    if asset.source_kind == 'default':
+        return builtin_asset_location(asset.id, entry_url)
+    calibrated = calibrated_parts(entry_url)
+    if calibrated:
+        identity, version, entry = calibrated
+        if identity != asset.id:
+            raise ValueError('资产入口与目录标识不一致')
+        return version_directory(identity, version), entry
+    parts = local_parts(entry_url)
+    if not parts or parts[0] != asset.id:
+        raise ValueError('资产入口与目录标识不一致')
+    return directory(FILES_DIR, asset.id), parts[1]
+
+
 def check_published_entries(session: Session):
     from app.services.geojson_snapshot import ready_snapshot
     from app.services.rendering import expired_source
@@ -349,13 +363,12 @@ def ensure_initial_version(session: Session, asset: Asset):
         return version
     if asset.source_kind != "external" and asset.status == "active":
         root, files, entry = published_files(asset, version.entry_url)
-        metadata = build_metadata(root, files, entry, asset.type, include_bounds=version.sha256 is None)
-        if version.sha256 is None:
-            version.sha256 = metadata["sha256"]
+        metadata = build_metadata(root, files, entry, asset.type, include_bounds=version.file_manifest is None)
+        if version.file_manifest is None:
             version.file_manifest = metadata["files"]
             version.bounds = metadata["bounds"]
-        elif version.sha256 != metadata["sha256"]:
-            asset.status, asset.error = "unsafe", "资产内容已变化，与发布版本校验和不一致"
+        elif version.file_manifest != metadata["files"]:
+            asset.status, asset.error = "unsafe", "资产文件路径或大小与发布版本不一致"
     return version
 
 
@@ -396,7 +409,7 @@ def version_record(asset: Asset, version: AssetVersion):
             "render": render, "display_summary": state.display_summary if state else None,
             "byte_size": None if external else sum(item["size"] for item in version.file_manifest) if version.file_manifest is not None else version.byte_size,
             "file_count": None if external else len(version.file_manifest) if version.file_manifest is not None else version.file_count,
-            "sha256": version.sha256, "file_checksums": version.file_manifest or [], "bounds": version.bounds,
+            "files": version.file_manifest or [], "bounds": version.bounds,
             "tiles_calibrated": version.tiles_calibrated,
             "revision": version.revision, "tiles_terrain_anchor": version.tiles_terrain_anchor,
             "status": {"active": "ready", "missing": "missing"}.get(asset.status, "unsafe"),
@@ -439,7 +452,7 @@ def asset_record(session: Session, asset: Asset, detail=False, inspect_files=Tru
     version = session.get(AssetVersion, (asset.id, asset.current_version))
     expired = expired_source(session, asset.id, asset.current_version)
     result['render'] = describe(session, asset.id, asset.current_version)
-    result.update(sha256=version.sha256 if version else None, bounds=version.bounds if version else None)
+    result.update(bounds=version.bounds if version else None)
     result["tiles_calibrated"] = bool(version and version.tiles_calibrated)
     result["revision"] = version.revision if version else 0
     result["tiles_terrain_anchor"] = version.tiles_terrain_anchor if version else None
@@ -460,7 +473,6 @@ def asset_record(session: Session, asset: Asset, detail=False, inspect_files=Tru
     result["reference_count"] = len(result["references"])
     if detail:
         result["files"] = files
-        result["file_checksums"] = version.file_manifest or [] if version else []
     return result
 
 
@@ -572,9 +584,6 @@ def prepare_download(session: Session, identity: str):
             if not entry or entry not in {item["path"] for item in files}:
                 raise HTTPException(409, "文件资产入口缺失，不能下载")
             version = session.get(AssetVersion, (asset.id, asset.current_version))
-            if version and version.sha256:
-                if build_metadata(root, files, entry, asset.type)["sha256"] != version.sha256:
-                    raise ApiProblem(409, "ASSET_CONTENT_CHANGED", "资产内容与发布版本校验和不一致，请检查文件")
             staging = STORAGE_DIR / "tmp"
             staging.mkdir(exist_ok=True)
             reject_link(staging)
@@ -584,31 +593,12 @@ def prepare_download(session: Session, identity: str):
                 shutil.copyfile(root / entry, target)
                 filename = Path((asset.original_name or "data.geojson").replace("\\", "/")).name
                 media_type = "application/geo+json"
-            elif asset.type == "3dtiles":
-                target = temporary / "dataset.zip"
-                with ZipFile(target, "w", compression=ZIP_DEFLATED, compresslevel=1) as archive:
-                    for item in files:
-                        archive.write(root / item["path"], item["path"])
-                filename = (tiles_zip_filename(asset) if version and version.tiles_calibrated else
-                            Path((asset.original_name or "dataset.zip").replace("\\", "/")).stem + ".zip")
-                media_type = "application/zip"
             else:
                 raise HTTPException(409, "未识别的数据类型，不能下载")
             if version and version.file_manifest:
-                expected = {item["path"]: item["sha256"] for item in version.file_manifest}
-                if asset.type == "geojson":
-                    with target.open("rb") as stream:
-                        matches = hashlib.file_digest(stream, "sha256").hexdigest() == expected[entry]
-                else:
-                    with ZipFile(target) as snapshot:
-                        matches = True
-                        for path, digest in expected.items():
-                            with snapshot.open(path) as stream:
-                                if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-                                    matches = False
-                                    break
-                if not matches:
-                    raise ApiProblem(409, "ASSET_CONTENT_CHANGED", "下载快照与发布版本校验和不一致")
+                expected = next((item['size'] for item in version.file_manifest if item['path'] == entry), None)
+                if target.stat().st_size != expected:
+                    raise ApiProblem(409, "ASSET_CONTENT_CHANGED", "文件大小与发布版本不一致")
             session.rollback()
             return target, filename, media_type, temporary
         except Exception as error:

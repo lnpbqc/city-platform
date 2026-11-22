@@ -34,6 +34,11 @@ class TilesCalibrationInput(BaseModel):
         return self
 
 
+class AssetFile(BaseModel):
+    path: str
+    size: int
+
+
 class AssetVersionOutput(AssetVersionRef):
     display_summary: dict[str, int] | None = None
     render: dict | None = None
@@ -46,8 +51,7 @@ class AssetVersionOutput(AssetVersionRef):
     entry_url: str | None
     byte_size: int | None = Field(ge=0)
     file_count: int | None = Field(ge=0)
-    sha256: str | None
-    file_checksums: list[dict] = Field(default_factory=list)
+    files: list[AssetFile] = Field(default_factory=list)
     bounds: Bounds | None
     tiles_calibrated: bool = False
     revision: int = 0
@@ -80,11 +84,6 @@ class RunAssetReferenceInfo(SceneAssetReferenceInfo):
     type: Literal["run"]
 
 
-class AssetFile(BaseModel):
-    path: str
-    size: int
-
-
 class AssetOutput(BaseModel):
     display_summary: dict[str, int] | None = None
     render: dict | None = None
@@ -106,7 +105,6 @@ class AssetOutput(BaseModel):
     name: str
     source: str
     coordinate_description: str
-    sha256: str | None
     bounds: Bounds | None
     tiles_calibrated: bool = False
     revision: int = 0
@@ -122,7 +120,6 @@ class AssetOutput(BaseModel):
 
 class AssetDetail(AssetOutput):
     files: list[AssetFile]
-    file_checksums: list[dict]
 
 
 class ReconcileOutput(BaseModel):

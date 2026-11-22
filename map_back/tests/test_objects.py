@@ -203,7 +203,7 @@ def test_asset_default_version_and_pinned_layer_version_have_distinct_stable_ids
     with SessionLocal() as session:
         old = session.get(AssetVersion, (layer["asset_id"], "1.0.0"))
         session.add(AssetVersion(asset_id=old.asset_id, version="2.0.0", entry_url=old.entry_url,
-                                 byte_size=old.byte_size, file_count=old.file_count, sha256=old.sha256,
+                                 byte_size=old.byte_size, file_count=old.file_count,
                                  file_manifest=old.file_manifest, bounds=old.bounds))
         session.get(Asset, old.asset_id).current_version = "2.0.0"
         session.commit()

@@ -108,7 +108,7 @@ def test_pages_and_stats_use_catalog_without_scanning_files(client, monkeypatch)
     assert client.get("/api/stats/overview").status_code == 200
 
 
-def test_missing_directory_reconciles_current_capacity_but_keeps_version_fingerprint(client):
+def test_missing_directory_reconciles_current_capacity_but_keeps_version_manifest(client):
     layer = upload(client, json.dumps(GEO).encode()).json()
     identity = layer["asset_id"]
     original = client.get(f"/api/assets/{identity}/versions/1.0.0").json()
@@ -119,7 +119,7 @@ def test_missing_directory_reconciles_current_capacity_but_keeps_version_fingerp
     record = client.get("/api/assets?page=1&status=missing").json()["items"][0]
     assert record["byte_size"] == record["file_count"] == 0
     assert client.get("/api/stats/overview").json()["total_byte_size"] == 0
-    assert client.get(f"/api/assets/{identity}/versions/1.0.0").json()["sha256"] == original["sha256"]
+    assert client.get(f"/api/assets/{identity}/versions/1.0.0").json()["files"] == original["files"]
     assert client.get(f"/api/assets/{identity}/versions/1.0.0").json()["byte_size"] == original["byte_size"]
 
 

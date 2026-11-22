@@ -23,7 +23,7 @@ mock.module('../src/api/api.ts', { exports: {
   getScenes: async () => ({ items: [], total: 4 }),
   getAssetPage: query => { calls.pages.push({ ...query }); return list(query) },
   getStats: () => { calls.statistics++; return statistics() },
-  getAsset: async id => { calls.detail.push(id); return { ...asset, id, files: [], file_checksums: [] } },
+  getAsset: async id => { calls.detail.push(id); return { ...asset, id, files: [] } },
   deleteAsset: async () => { calls.writes++ }, reconcileAssets: async () => { calls.writes++; return { discovered: 0 } },
 } })
 

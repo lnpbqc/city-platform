@@ -34,7 +34,7 @@ class HttpTests(unittest.TestCase):
                 job = client.post('/internal/jobs', json=dict(key='push-retry', source_mode='push', profile='generic',
                     source_url='http://localhost:8000/internal/render-source/a/1.0.0', asset_id='a', version='1.0.0')).json()
                 url = f"/internal/jobs/{job['id']}"
-                headers = {'X-Snapshot-Sha256': 'e' * 64, 'X-Feature-Count': '0'}
+                headers = {'X-Source-Asset-Id': 'a', 'X-Source-Version': '1.0.0', 'X-Feature-Count': '0'}
                 with patch.object(Path, 'mkdir', side_effect=OSError('injected mkdir failure')):
                     self.assertEqual(client.put(url + '/source', content=b'{}', headers=headers).status_code, 503)
                 self.assertTrue(client.get(url).json()['needs_source'])
@@ -82,7 +82,7 @@ class HttpTests(unittest.TestCase):
             items = [feature(str(index), [[113, 23], [113.001, 23.001]],
                              name=''.join(rng.choices(alphabet, k=900))) for index in range(4000)]
             (directory / 'source.geojson').write_text(json.dumps({'type': 'FeatureCollection', 'features': items}))
-            (directory / 'source-meta.json').write_text(json.dumps(['e' * 64, len(items)]))
+            (directory / 'source-meta.json').write_text(json.dumps(['a', '1.0.0', len(items)]))
             worker = Worker(Settings(root, 'a' * 32, 'http://localhost'), store)
             with self.assertRaisesRegex(ValueError, r'(?s)Tippecanoe failed.*2097152'):
                 worker.run(job, directory)
@@ -120,12 +120,12 @@ class HttpTests(unittest.TestCase):
                 root = Path(temp)
                 store = Store(root)
                 payload = dict(key='fidelity', source_url='http://localhost/internal/render-source/a/1.0.0',
-                               asset_id='a', version='1.0.0', profile=profile, recipe='geojson-v5', source_mode='push')
+                               asset_id='a', version='1.0.0', profile=profile, recipe='geojson-v6', source_mode='push')
                 job = store.submit(payload)
                 directory = root / job['id']
                 directory.mkdir()
                 (directory / 'source.geojson').write_text(json.dumps({'type': 'FeatureCollection', 'features': items}))
-                (directory / 'source-meta.json').write_text(json.dumps(['f' * 64, len(items)]))
+                (directory / 'source-meta.json').write_text(json.dumps(['a', '1.0.0', len(items)]))
                 worker = Worker(Settings(root, 'a' * 32, 'http://localhost'), store)
                 worker.run(job, directory)
                 self.assertEqual(store.get(job['id'])['status'], 'succeeded')
@@ -148,7 +148,7 @@ class HttpTests(unittest.TestCase):
                         error = source.hausdorff_distance(actual) * math.cos(math.radians(23))
                         self.assertLessEqual(error / meters_per_pixel, 1, (profile, zoom, item['__object']['object_id'], error))
                 self.assertTrue(manifest['contains_roads'])
-                self.assertEqual(manifest['recipe'], 'geojson-v5')
+                self.assertEqual(manifest['recipe'], 'geojson-v6')
 
     def test_push_source_waits_for_complete_stream_and_survives_restart(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -161,7 +161,12 @@ class HttpTests(unittest.TestCase):
                 job = client.post('/internal/jobs', json=payload).json()
                 self.assertTrue(job['needs_source'])
                 self.assertIsNone(app.state.store.claim())
-                headers = {'X-Snapshot-Sha256': 'e' * 64, 'X-Feature-Count': '1'}
+                headers = {'X-Source-Asset-Id': 'a', 'X-Source-Version': '1.0.0', 'X-Feature-Count': '1'}
+                for field, value in [('X-Source-Asset-Id', 'other'), ('X-Source-Version', '2.0.0')]:
+                    rejected = client.put(f"/internal/jobs/{job['id']}/source", content=b'{}',
+                                          headers={**headers, field: value})
+                    self.assertEqual(rejected.status_code, 422)
+                    self.assertTrue(client.get(f"/internal/jobs/{job['id']}").json()['needs_source'])
                 result = client.put(f"/internal/jobs/{job['id']}/source", content=b'{"type":"FeatureCollection","features":[]}', headers=headers)
                 self.assertEqual(result.status_code, 200)
                 self.assertFalse(result.json()['needs_source'])
@@ -226,7 +231,8 @@ class HttpTests(unittest.TestCase):
                     return
                 self.send_response(200)
                 self.send_header('Content-Length', str(len(body)))
-                self.send_header('X-Snapshot-Sha256', 'f' * 64)
+                self.send_header('X-Source-Asset-Id', 'a')
+                self.send_header('X-Source-Version', '1.0.0')
                 self.send_header('X-Feature-Count', '2')
                 self.end_headers()
                 self.wfile.write(body)
@@ -259,7 +265,9 @@ class HttpTests(unittest.TestCase):
                     self.assertEqual([item.name for item in directory.iterdir()], ['artifact.zip'])
                     with zipfile.ZipFile(directory / 'artifact.zip') as bundle:
                         manifest = json.loads(bundle.read('manifest.json'))
-                        self.assertEqual(manifest['source_snapshot_sha256'], 'f' * 64)
+                        self.assertEqual(manifest['source_asset_id'], 'a')
+                        self.assertEqual(manifest['source_asset_version'], '1.0.0')
+                        self.assertNotIn('source_snapshot_sha256', manifest)
                         self.assertEqual(manifest['feature_count'], 2)
                         self.assertEqual(manifest['display_feature_count'], 1)
                         self.assertEqual(bundle.read('map.pmtiles')[:8], b'PMTiles\x03')

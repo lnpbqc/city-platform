@@ -31,7 +31,7 @@ from app.services.display_rules import classify, normalize_geometry, point_cell,
 from app.services.road_style import RANK, classification, road_groups, signature
 
 TOOL_VERSION = '2.79.0'
-RECIPE = 'geojson-v5'
+RECIPE = 'geojson-v6'
 MAX_ZOOM = 16
 logger = logging.getLogger(__name__)
 
@@ -184,13 +184,13 @@ def digest(path):
     return value.hexdigest()
 
 
-def source_metadata(headers):
-    snapshot_sha256 = headers.get('X-Snapshot-Sha256', '')
+def source_metadata(headers, asset_id, version):
+    source_asset_id = headers.get('X-Source-Asset-Id', '')
+    source_version = headers.get('X-Source-Version', '')
     feature_count = int(headers.get('X-Feature-Count', '-1'))
-    if (len(snapshot_sha256) != 64 or any(character not in '0123456789abcdef' for character in snapshot_sha256)
-            or feature_count < 0):
-        raise ValueError('Source is missing canonical snapshot hash/count headers')
-    return snapshot_sha256, feature_count
+    if source_asset_id != asset_id or source_version != version or feature_count < 0:
+        raise ValueError('Source asset/version/count headers do not match job')
+    return source_asset_id, source_version, feature_count
 
 
 def workspace_bytes(directory):
@@ -514,11 +514,14 @@ class Worker:
             raise ValueError(f'Expected Felt tippecanoe v{TOOL_VERSION}, got {version}')
         source = directory / 'source.geojson'
         if payload.get('source_mode') == 'push':
-            snapshot_sha256, feature_count = json.loads((directory / 'source-meta.json').read_text())
+            source_asset_id, source_version, feature_count = json.loads((directory / 'source-meta.json').read_text())
+            source_metadata({'X-Source-Asset-Id': source_asset_id, 'X-Source-Version': source_version,
+                             'X-Feature-Count': str(feature_count)}, payload['asset_id'], payload['version'])
         else:
             request = Request(payload['source_url'], headers={'Authorization': 'Bearer ' + self.config.token})
             with build_opener(NoRedirect()).open(request, timeout=30) as response, source.open('wb') as target:
-                snapshot_sha256, feature_count = source_metadata(response.headers)
+                source_asset_id, source_version, feature_count = source_metadata(
+                    response.headers, payload['asset_id'], payload['version'])
                 total = 0
                 while chunk := response.read(1024 * 1024):
                     check()
@@ -571,7 +574,8 @@ class Worker:
         manifest = {**stats, 'asset_id': payload['asset_id'], 'version': payload['version'], 'recipe': payload['recipe'],
                     'profile': payload['profile'], 'source_layer': 'data', 'minzoom': 0, 'maxzoom': MAX_ZOOM,
                     'tool_version': version, 'pmtiles_sha256': digest(archive), 'source_bytes': source_bytes,
-                    'source_snapshot_sha256': snapshot_sha256, 'source_feature_count': feature_count,
+                    'source_asset_id': source_asset_id, 'source_asset_version': source_version,
+                    'source_feature_count': feature_count,
                     'render_bytes': (directory / 'render.jsonl').stat().st_size, 'pmtiles_bytes': archive.stat().st_size,
                     'peak_workspace_bytes': max(self.peak_bytes, workspace_bytes(directory)),
                     'recipe_options': ['--layer=data', '-Z0', f'-z{MAX_ZOOM}', '-r1', '--buffer=5', '--no-feature-limit', '--maximum-tile-bytes=2097152',
@@ -647,7 +651,8 @@ def create_app(config=None, *, start_worker=True):
         if json.loads(job['payload']).get('source_mode') != 'push':
             raise HTTPException(409, 'Job uses pull source transport')
         try:
-            metadata = source_metadata(request.headers)
+            payload = json.loads(job['payload'])
+            metadata = source_metadata(request.headers, payload['asset_id'], payload['version'])
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         with store.connect() as db:

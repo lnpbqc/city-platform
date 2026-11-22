@@ -1,4 +1,3 @@
-import hashlib
 import io
 import json
 from uuid import uuid4
@@ -7,7 +6,6 @@ from zipfile import ZipFile
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
 
 from app.database import FILES_DIR, SessionLocal
 from app.main import app
@@ -30,7 +28,8 @@ def test_external_asset_registers_without_moving_or_fetching_files(client):
     assert asset["version"] == "1.0.0" and asset["source_kind"] == "external"
     assert asset["name"] == "外部场景" and asset["source"] == "提供方"
     assert asset["byte_size"] is None and asset["file_count"] is None
-    assert asset["sha256"] is None and asset["bounds"] is None
+    assert "sha256" not in asset and "file_checksums" not in asset
+    assert asset["bounds"] is None
     assert set(FILES_DIR.iterdir()) == before
     detail = client.get(f"/api/assets/{asset['asset_id']}").json()
     assert detail["status"] == "active" and detail["files"] == []
@@ -74,54 +73,55 @@ def test_external_asset_layer_reference_and_deletion_only_remove_records(client)
     assert (sentinel / "keep.txt").read_text(encoding="utf-8") == "原文件"
 
 
-def test_upload_exposes_stable_hashes_and_real_geojson_bounds(client):
+def test_upload_exposes_size_only_files_and_real_geojson_bounds(client):
     payload = json.dumps(GEO).encode()
     layer = upload(client, payload).json()
     detail = client.get(f"/api/assets/{layer['asset_id']}").json()
-    files = [{"path": "data.geojson", "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}]
-    expected = hashlib.sha256(json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert detail["sha256"] == expected
-    assert detail["file_checksums"] == files
+    files = [{"path": "data.geojson", "size": len(payload)}]
+    assert detail["files"] == files
+    assert "sha256" not in detail and "file_checksums" not in detail
     assert detail["bounds"] == {"west": 114.16, "south": 22.29, "east": 114.16, "north": 22.29, "min_height": None, "max_height": None}
     assert detail["source"] == "合成演示"
     versions = client.get(f"/api/assets/{layer['asset_id']}/versions").json()
     assert len(versions) == 1 and versions[0]["version"] == "1.0.0"
     version = client.get(f"/api/assets/{layer['asset_id']}/versions/1.0.0").json()
-    assert version["sha256"] == expected
-    assert version["file_checksums"] == files
+    assert version["files"] == files
+    assert "sha256" not in version and "file_checksums" not in version
     assert client.get(f"/api/assets/{layer['asset_id']}/versions/absent").status_code == 404
 
 
-def test_tiles_download_preserves_every_file_checksum(client):
+def test_tiles_download_preserves_every_file(client):
     files = {"tileset.json": json.dumps(TILESET).encode(), "nested/model.glb": b"model", "textures/wall.png": b"texture"}
     layer = upload(client, zip_data(files), "3dtiles", "model.zip").json()
     detail = client.get(f"/api/assets/{layer['asset_id']}").json()
     response = client.get(f"/api/assets/{layer['asset_id']}/download")
     assert response.status_code == 200
     with ZipFile(io.BytesIO(response.content)) as archive:
-        for item in detail["file_checksums"]:
-            assert hashlib.sha256(archive.read(item["path"])).hexdigest() == item["sha256"]
+        for item in detail["files"]:
+            assert archive.read(item["path"]) == files[item["path"]]
 
 
-def test_changed_published_content_does_not_replace_version_fingerprint(client):
+def test_changed_published_size_is_rejected_without_replacing_manifest(client):
     layer = upload(client, json.dumps(GEO).encode()).json()
     path = f"/api/assets/{layer['asset_id']}"
-    original = client.get(path).json()["sha256"]
+    original = client.get(path).json()["files"]
     (FILES_DIR / layer["asset_id"] / "data.geojson").write_text('{"type":"FeatureCollection","features":[]}', encoding="utf-8")
     response = client.get(path + "/download")
     assert response.status_code == 409
     assert response.json()["code"] == "ASSET_CONTENT_CHANGED"
     client.post("/api/assets/reconcile")
     detail = client.get(path).json()
-    assert detail["status"] == "unsafe" and detail["sha256"] == original
+    assert detail["status"] == "unsafe"
+    assert client.get(path + "/versions/1.0.0").json()["files"] == original
 
 
-def test_captured_fingerprint_cannot_be_overwritten_in_database(client):
+def test_asset_version_storage_has_no_content_hash_column(client):
     layer = upload(client, json.dumps(GEO).encode()).json()
     with SessionLocal() as session:
-        with pytest.raises(IntegrityError, match="资产校验和不可修改"):
-            session.execute(text("UPDATE asset_versions SET sha256='changed' WHERE asset_id=:id"), {"id": layer["asset_id"]})
-        session.rollback()
+        columns = {row[1] for row in session.execute(text("PRAGMA table_info(asset_versions)"))}
+        assert "sha256" not in columns
+        version = session.get(AssetVersion, (layer["asset_id"], "1.0.0"))
+        assert all(set(item) == {"path", "size"} for item in version.file_manifest)
 
 
 def test_backfilled_version_reports_measured_file_count(client):
@@ -138,7 +138,7 @@ def test_backfilled_version_reports_measured_file_count(client):
         session.commit()
     assert client.post("/api/assets/reconcile").status_code == 200
     response = client.get(f"/api/assets/{identity}/versions/1.0.0")
-    assert response.json()["file_count"] == len(response.json()["file_checksums"]) == 2
+    assert response.json()["file_count"] == len(response.json()["files"]) == 2
 
 
 def test_manual_scan_discovers_historical_files_and_indexes_them(client):
@@ -153,7 +153,8 @@ def test_manual_scan_discovers_historical_files_and_indexes_them(client):
     assert report.json()["discovered"] == 1
     response = client.get(f"/api/assets/{identity}")
     assert response.status_code == 200
-    assert response.json()["sha256"]
+    assert response.json()["files"]
+    assert "sha256" not in response.json()
     assert response.json()["current_version"] == "1.0.0"
     assert client.get("/api/objects", params={"asset_id": identity}).json()["total"] == 1
 

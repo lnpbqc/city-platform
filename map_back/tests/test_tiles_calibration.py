@@ -1,12 +1,14 @@
 import io
-import hashlib
 import json
 import os
 import random
 import shutil
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote
 from zipfile import ZipFile
+
+import pytest
 
 from app.database import FILES_DIR, SessionLocal
 from app.services.tiles_download import CHUNK_SIZE, stream_zip
@@ -50,14 +52,13 @@ def test_update_replaces_original_manifests_and_both_downloads(client):
         assert client.patch(f"/api/layers/catalog/{row['id']}/map-state", json={
             "tiles_height_offset_m": 17, "tiles_align_to_terrain": True,
         }).status_code == 200
-    initial_sha = client.get(base).json()["sha256"]
     response = client.post(f"{base}/versions/calibrate", json=request_body())
     assert response.status_code == 201, response.text
     version = response.json()
     assert version["asset_id"] == identity and version["version"] == "1.0.0"
     assert version["revision"] == 1 and version["tiles_calibrated"]
     assert version["entry_url"] == layer["url"]
-    assert version["sha256"] != initial_sha
+    assert "sha256" not in version and "file_checksums" not in version
     updated_json = client.get(layer["url"])
     assert updated_json.headers["Cache-Control"] == "no-store"
     assert updated_json.content != original
@@ -135,7 +136,7 @@ def test_legacy_current_package_can_be_copied_and_updated(client, monkeypatch):
         asset = session.get(Asset, identity)
         base = session.get(AssetVersion, (identity, "1.0.0"))
         session.add(AssetVersion(asset_id=identity, version=number, entry_url=url, tiles_calibrated=True,
-                                 byte_size=base.byte_size, file_count=base.file_count, sha256=base.sha256,
+                                 byte_size=base.byte_size, file_count=base.file_count,
                                  file_manifest=base.file_manifest, bounds=base.bounds))
         session.flush()
         asset.current_version, asset.entry_url = number, url
@@ -218,22 +219,84 @@ def test_download_snapshot_survives_later_update(client):
         assert response.status_code == 201, response.text
         with ZipFile(io.BytesIO(b"".join(stream_zip(snapshot, files)))) as package:
             assert package.read("project/tileset.json") == original
+            assert package.read("project/nested/model.glb") == b"model"
     finally:
         shutil.rmtree(snapshot)
 
 
-def test_damaged_payload_is_rejected_before_zip_response(client):
+@pytest.mark.parametrize("damage", ["size", "missing"])
+def test_invalid_payload_is_rejected_before_zip_response(client, damage):
     layer, _ = prepare(client)
     identity = layer["asset_id"]
-    (FILES_DIR / identity / "project/nested/model.glb").write_bytes(b"other")
+    payload = FILES_DIR / identity / "project/nested/model.glb"
+    if damage == "missing":
+        payload.unlink()
+    else:
+        payload.write_bytes(b"different size")
     url = f"/api/assets/{identity}/versions/1.0.0/download?revision=0"
     head = client.head(url)
-    assert head.status_code == 409
-    assert "project/nested/model.glb" in unquote(head.headers["X-Download-Error"])
+    assert head.status_code == 200
+    assert "X-Download-Error" not in head.headers
     response = client.get(url)
     assert response.status_code == 409
     assert response.json()["code"] == "ASSET_CONTENT_CHANGED"
 
+
+def test_same_size_external_payload_change_is_allowed(client):
+    layer, _ = prepare(client)
+    identity = layer["asset_id"]
+    (FILES_DIR / identity / "project/nested/model.glb").write_bytes(b"other")
+    url = f"/api/assets/{identity}/versions/1.0.0/download?revision=0"
+    assert client.head(url).status_code == 200
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    with ZipFile(io.BytesIO(response.content)) as archive:
+        assert archive.read("project/nested/model.glb") == b"other"
+    assert client.post("/api/assets/reconcile").status_code == 200
+    assert client.get(f"/api/assets/{identity}").json()["status"] == "active"
+
+
+def test_update_uses_manifest_without_scanning_or_reading_model(client, monkeypatch):
+    from app.services import assets, tiles_calibration
+
+    layer, _ = prepare(client)
+    original_open = Path.open
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("更新不得重新扫描已发布文件")
+
+    def guarded_open(path, mode="r", *args, **kwargs):
+        assert path.suffix != ".glb", "更新不得读取未修改的模型二进制"
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(assets, "inventory", forbidden)
+    monkeypatch.setattr(assets, "published_files", forbidden)
+    monkeypatch.setattr(tiles_calibration, "published_files", forbidden, raising=False)
+    monkeypatch.setattr(Path, "open", guarded_open)
+    response = client.post(f"/api/assets/{layer['asset_id']}/versions/calibrate", json=request_body())
+    assert response.status_code == 201, response.text
+    assert response.json()["revision"] == 1
+
+
+def test_head_checks_metadata_without_snapshot_or_binary_reads(client, monkeypatch):
+    from app.services import tiles_download
+
+    layer, _ = prepare(client)
+    original_open = Path.open
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("HEAD 不得创建下载快照")
+
+    def guarded_open(path, mode="r", *args, **kwargs):
+        assert path.suffix != ".glb", "HEAD 不得读取模型二进制"
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(tiles_download, "temporary_tile_directory", forbidden)
+    monkeypatch.setattr(Path, "open", guarded_open)
+    response = client.head(f"/api/assets/{layer['asset_id']}/versions/1.0.0/download?revision=0")
+    assert response.status_code == 200, response.text
+    assert response.content == b""
+    assert response.headers["Content-Type"] == "application/zip"
 
 def test_updates_nested_region_manifest_at_original_location(client):
     root = {**ROOT, "root": {**ROOT["root"], "content": {"uri": "nested/child.JSON"}}}
@@ -284,7 +347,7 @@ def test_zip_stream_yields_bounded_chunks_for_large_incompressible_content(tmp_p
     file.parent.mkdir()
     data = random.Random(4242).randbytes(8 * CHUNK_SIZE)
     file.write_bytes(data)
-    files = [{"path": filename, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}]
+    files = [{"path": filename, "size": len(data)}]
     chunks = list(stream_zip(tmp_path, files))
     assert len(chunks) >= 5
     assert max(map(len, chunks)) < 3 * CHUNK_SIZE

@@ -46,7 +46,8 @@ def published(client, tmp_path, document=None):
         snapshot = session.get(GeoJSONSnapshot, (job.asset_id, job.version))
         manifest = {'asset_id': job.asset_id, 'version': job.version, 'profile': job.profile,
                     'recipe': job.recipe, 'source_layer': 'data', 'minzoom': 0, 'maxzoom': 18,
-                    'bounds': [114, 22, 115, 23], 'source_snapshot_sha256': snapshot.sha256,
+                    'bounds': [114, 22, 115, 23], 'source_asset_id': job.asset_id,
+                    'source_asset_version': job.version,
                     'source_feature_count': snapshot.feature_count}
     header = bytearray(127)
     header[:8], header[99] = b'PMTiles\x03', 1
@@ -79,6 +80,10 @@ def test_archive_range_and_token_protected_source(client, tmp_path):
     assert client.get(internal, headers={'Authorization': 'Bearer wrong'}).status_code == 401
     exported = client.get(internal, headers={'Authorization': 'Bearer test-internal-token'})
     assert exported.status_code == 200
+    assert exported.headers['X-Source-Asset-Id'] == layer['asset_id']
+    assert exported.headers['X-Source-Version'] == layer['asset_version']
+    assert exported.headers['X-Feature-Count'] == '1'
+    assert 'X-Snapshot-Sha256' not in exported.headers
     identity = exported.json()['features'][0]['__object']
     assert identity['feature_index'] == 0 and identity['object_id']
 
@@ -144,12 +149,12 @@ def test_unsafe_source_never_expires(client, tmp_path, unsafe):
         assert session.get(RenderJob, key).source_state == 'retained'
 
 
-def test_same_size_changed_upload_is_preserved_when_retention_expires(client, tmp_path, caplog):
+def test_changed_size_upload_is_preserved_when_retention_expires(client, tmp_path, caplog):
     layer, key, archive = published(client, tmp_path)
     source = source_path(layer)
     before = source.read_bytes()
-    changed = before[:-1] + b' '
-    assert before != changed and len(before) == len(changed)
+    changed = before + b' '
+    assert len(before) != len(changed)
     source.write_bytes(changed)
     with SessionLocal() as session:
         expiry = session.get(RenderJob, key).source_expires_at
@@ -323,3 +328,54 @@ def test_scan_cancels_obsolete_active_recipe_without_reusing_it(client):
         assert session.get(RenderJob, old.key).status == 'cancelled'
         current = rendering.describe(session, layer['asset_id'], layer['asset_version'])
         assert current and current['status'] == 'queued' and current['recipe'] != 'geojson-v1'
+
+
+@pytest.mark.parametrize('field,value', [('source_asset_id', 'other'), ('source_asset_version', '9.0.0'),
+                                        ('source_feature_count', 999)])
+def test_bundle_rejects_mismatched_source_identity(client, tmp_path, field, value):
+    layer, key, archive = published(client, tmp_path)
+    with SessionLocal() as session:
+        job = session.get(RenderJob, key)
+        manifest = {**job.manifest, field: value}
+        destination = tmp_path / 'validation'
+        destination.mkdir()
+        bundle = tmp_path / 'wrong-source.zip'
+        with ZipFile(bundle, 'w') as output:
+            output.writestr('manifest.json', json.dumps(manifest))
+            output.writestr('map.pmtiles', archive)
+        with pytest.raises(ValueError, match='完整数据校验'):
+            rendering.validate_bundle(bundle, job, destination)
+
+
+def test_same_size_source_change_expires_using_ready_snapshot(client, tmp_path):
+    layer, key, archive = published(client, tmp_path)
+    source = source_path(layer)
+    before = source.read_bytes()
+    source.write_bytes(before[:-1] + b' ')
+    with SessionLocal() as session:
+        expiry = session.get(RenderJob, key).source_expires_at
+    rendering.expire_sources(expiry)
+    assert not source.exists()
+    with SessionLocal() as session:
+        assert session.get(RenderJob, key).source_state == 'expired'
+    assert client.get(f'/api/render-files/{key}/map.pmtiles').content == archive
+
+
+def test_push_source_sends_identity_headers_without_snapshot_hash(client, monkeypatch):
+    from contextlib import contextmanager
+    from io import BytesIO
+    layer = upload(client, json.dumps(GEO).encode()).json()
+    sent = {}
+    @contextmanager
+    def accept(request, timeout):
+        sent['headers'] = {key.lower(): value for key, value in request.header_items()}
+        sent['document'] = json.loads(b''.join(request.data))
+        yield BytesIO(b'{"status":"queued"}')
+    monkeypatch.setattr(rendering, 'urlopen', accept)
+    monkeypatch.setattr(rendering, 'configuration', lambda: {'url': 'http://tile.test', 'token': 'test'})
+    assert rendering.push_source('remote', layer['asset_id'], layer['asset_version']) == {'status': 'queued'}
+    assert sent['headers']['x-source-asset-id'] == layer['asset_id']
+    assert sent['headers']['x-source-version'] == layer['asset_version']
+    assert sent['headers']['x-feature-count'] == '1'
+    assert 'x-snapshot-sha256' not in sent['headers']
+    assert len(sent['document']['features']) == 1

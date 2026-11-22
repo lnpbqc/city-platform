@@ -101,12 +101,10 @@ export interface AssetRecord {
   name?: string
   source?: string
   coordinate_description?: string
-  sha256?: string | null
   bounds?: { west: number; south: number; east: number; north: number; min_height: number | null; max_height: number | null } | null
 }
 export interface AssetDetail extends AssetRecord {
   files: { path: string; size: number }[]
-  file_checksums?: { path: string; size: number; sha256: string }[]
 }
 export interface Page<T> {
   items: T[]
@@ -158,7 +156,7 @@ export interface AssetVersionRecord {
   entry_url: string | null
   byte_size: number | null
   file_count: number | null
-  sha256: string | null
+  files: { path: string; size: number }[]
   bounds: Exclude<AssetRecord['bounds'], undefined>
   status: 'ready' | 'missing' | 'unsafe'
   created_at: string

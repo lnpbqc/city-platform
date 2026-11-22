@@ -218,13 +218,13 @@ def test_catalog_marks_only_observed_versions_dynamic_and_exposes_matching_legen
     assert rows[layer["id"]]["unit"] == "cm"
 
 
-def test_startup_is_idempotent_preserves_original_ids_urls_fingerprints_and_published_files(temporal_client):
+def test_startup_is_idempotent_preserves_original_ids_urls_manifests_and_published_files(temporal_client):
     client = temporal_client
     before_files = sample_hashes()
     with SessionLocal() as session:
         before = {(row.asset_id, row.asset_version): (row.unit, deepcopy(row.document)) for row in session.scalars(select(TimeSeriesSnapshot))}
         assets = {(row.id, row.current_version): row.entry_url for row in session.scalars(select(Asset))}
-        fingerprints = {(row.asset_id, row.version): (row.sha256, deepcopy(row.file_manifest)) for row in session.scalars(select(AssetVersion))}
+        manifests = {(row.asset_id, row.version): deepcopy(row.file_manifest) for row in session.scalars(select(AssetVersion))}
         ensure_timeseries(session)
         ensure_timeseries(session)
         session.commit()
@@ -233,7 +233,7 @@ def test_startup_is_idempotent_preserves_original_ids_urls_fingerprints_and_publ
     with SessionLocal() as session:
         assert {(row.asset_id, row.asset_version): (row.unit, row.document) for row in session.scalars(select(TimeSeriesSnapshot))} == before
         assert {(row.id, row.current_version): row.entry_url for row in session.scalars(select(Asset))} == assets
-        assert {(row.asset_id, row.version): (row.sha256, row.file_manifest) for row in session.scalars(select(AssetVersion))} == fingerprints
+        assert {(row.asset_id, row.version): row.file_manifest for row in session.scalars(select(AssetVersion))} == manifests
     assert len(before) == 6 and before_files == sample_hashes()
 
 

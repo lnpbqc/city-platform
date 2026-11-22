@@ -114,7 +114,7 @@ onBeforeUnmount(() => {
         </p>
         <p v-else-if="asset.type === '3dtiles' && asset.status === 'active' && asset.source_kind !== 'external' && asset.current_version">
           <button class="text-button" type="button" :disabled="zipDownloading" @click="downloadTiles">
-            {{ zipDownloading ? '正在校验模型文件…' : asset.tiles_calibrated ? '下载校准后的 ZIP' : '下载完整 ZIP' }}
+            {{ zipDownloading ? '正在准备下载…' : asset.tiles_calibrated ? '下载校准后的 ZIP' : '下载完整 ZIP' }}
           </button>
         </p>
         <p v-if="zipError" role="alert" class="detail-error">{{ zipError }}</p>
@@ -162,10 +162,6 @@ onBeforeUnmount(() => {
             </dd>
             <dd v-else>未知</dd>
           </div>
-          <div>
-            <dt>SHA-256</dt>
-            <dd>{{ asset.sha256 || '未提供' }}</dd>
-          </div>
         </dl>
         <p v-if="asset.error" class="detail-error">{{ asset.error }}</p>
         <section class="detail-section">
@@ -190,7 +186,7 @@ onBeforeUnmount(() => {
           <p v-if="!asset.files.length" class="empty">
             {{
               asset.source_kind === 'external'
-                ? '外部资源由浏览器直接加载，文件体积与校验和未知。'
+                ? '外部资源由浏览器直接加载，文件体积未知。'
                 : '当前没有可读取的文件。'
             }}
           </p>
@@ -200,20 +196,12 @@ onBeforeUnmount(() => {
                 <tr>
                   <th>路径</th>
                   <th>体积</th>
-                  <th>SHA-256</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="file in asset.files" :key="file.path">
                   <td>{{ file.path }}</td>
                   <td>{{ bytes(file.size) }}</td>
-                  <td class="checksum">
-                    {{
-                      asset.file_checksums?.find(
-                        (item) => item.path === file.path,
-                      )?.sha256 || '未提供'
-                    }}
-                  </td>
                 </tr>
               </tbody>
             </table>
@@ -228,11 +216,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.checksum {
-  overflow-wrap: anywhere;
-  font-family: Consolas, monospace;
-  font-size: 12px;
-}
 .detail-backdrop {
   position: fixed;
   inset: 0;

@@ -1,5 +1,4 @@
 """Version-scoped snapshots; queries never rewrite published geometries."""
-import hashlib
 import json
 import math
 from uuid import NAMESPACE_URL, uuid5
@@ -58,14 +57,6 @@ def _records(asset: Asset, version: AssetVersion, cancel=None, *, snapshot=None)
     root, files, entry = published_files(asset, version.entry_url)
     if entry not in {item["path"] for item in files}:
         raise ValueError("资产入口文件缺失")
-    fingerprint = next((item["sha256"] for item in version.file_manifest or [] if item["path"] == entry), None)
-    digest = hashlib.sha256()
-    with (root / entry).open("rb") as stream:
-        while chunk := stream.read(1024 * 1024):
-            check_cancel(cancel)
-            digest.update(chunk)
-    if fingerprint is None or digest.hexdigest() != fingerprint:
-        raise ValueError("入口内容与已发布版本校验和不一致")
     default_kind = next(({"campus-buildings": "building", "demo-roads": "road", "demo-points": "point", "demo-areas": "area"}.get(spec["id"])
                          for campus in CAMPUS_KEYS for spec in BUILTIN_LAYERS if builtin_asset_id(campus, spec["id"]) == asset.id), None)
     ordinal = 0

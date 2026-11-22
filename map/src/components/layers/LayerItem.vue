@@ -178,7 +178,7 @@ function changeOpacity(event: Event) {
           ><ArrowUpRight :size="13" aria-hidden="true" /><span>数据源</span></a></UiTooltip>
         <UiTooltip v-else-if="layer.id !== 'basemap'" :text="downloadBlocked ? '请先保存校准或取消预览' : downloadTarget.label"><button
           :disabled="downloading"
-          :aria-label="`${downloading ? ('native' in downloadTarget ? '正在校验模型文件' : '正在准备下载') : '下载'} ${layer.name}`"
+          :aria-label="`${downloading ? '正在准备下载' : '下载'} ${layer.name}`"
           @click="download"
         >
           <LoaderCircle v-if="downloading" :size="13" class="spin" aria-hidden="true" /><Download

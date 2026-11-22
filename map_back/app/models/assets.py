@@ -36,7 +36,6 @@ class AssetVersion(Base):
     byte_size: Mapped[int] = mapped_column(Integer)
     file_count: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
-    sha256: Mapped[str | None] = mapped_column(String(64))
     file_manifest: Mapped[list[dict] | None] = mapped_column(JSON)
     bounds: Mapped[dict | None] = mapped_column(JSON)
     tiles_calibrated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())

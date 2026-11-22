@@ -18,7 +18,7 @@ from app.database import SessionLocal, STORAGE_DIR
 from app.models import Asset, AssetVersion, Layer, ObjectIndex, SpatialObject, TimeSeriesSnapshot
 from app.models.render import RenderJob
 
-RECIPE = 'geojson-v5'
+RECIPE = 'geojson-v6'
 RENDER_DIR = STORAGE_DIR / 'renders'
 logger = logging.getLogger('city.renders')
 
@@ -80,7 +80,7 @@ def push_source(remote_id, asset_id, version):
         snapshot = ready_snapshot(session, asset_id, version)
         if not snapshot:
             raise ValueError('切片来源快照不可用')
-        checksum, count = snapshot.sha256, snapshot.feature_count
+        count = snapshot.feature_count
     config = configuration()
     def chunks():
         batch, size = [], 0
@@ -99,7 +99,7 @@ def push_source(remote_id, asset_id, version):
             yield b''.join(batch)
     request = Request(config['url'].rstrip('/') + f'/internal/jobs/{remote_id}/source', data=chunks(), method='PUT',
         headers={'Authorization': 'Bearer ' + config['token'], 'Content-Type': 'application/geo+json',
-                 'X-Snapshot-Sha256': checksum, 'X-Feature-Count': str(count)})
+                 'X-Source-Asset-Id': asset_id, 'X-Source-Version': version, 'X-Feature-Count': str(count)})
     with urlopen(request, timeout=60) as response:
         return json.load(response)
 
@@ -206,7 +206,8 @@ def validate_bundle(path, job, destination):
     from app.services.geojson_snapshot import ready_snapshot
     with SessionLocal() as lookup:
         snapshot = ready_snapshot(lookup, job.asset_id, job.version)
-        if (not snapshot or manifest.get('source_snapshot_sha256') != snapshot.sha256
+        if (not snapshot or manifest.get('source_asset_id') != job.asset_id
+                or manifest.get('source_asset_version') != job.version
                 or manifest.get('source_feature_count') != snapshot.feature_count):
             raise ValueError('切片产物完整数据校验不匹配')
     if manifest.get('source_layer') != 'data' or not (0 <= manifest.get('minzoom', -1) <= manifest.get('maxzoom', 99) <= 18):
@@ -334,14 +335,13 @@ def expire_sources(at=None):
             try:
                 try:
                     with staged.open('rb') as stream:
-                        matches = (os.fstat(stream.fileno()).st_size == signature['size'] and
-                                   hashlib.file_digest(stream, 'sha256').hexdigest() == signature['sha256'])
+                        matches = os.fstat(stream.fileno()).st_size == signature['size']
                 except OSError:
                     matches = False
                 if not matches:
                     if not source.exists():
                         staged.rename(source)
-                    logger.warning('原文件与发布指纹不符，保留原文件 asset_id=%s', asset.id)
+                    logger.warning('原文件大小与发布清单不符，保留原文件 asset_id=%s', asset.id)
                     continue
                 for related in session.scalars(select(RenderJob).where(RenderJob.asset_id == job.asset_id,
                     RenderJob.version == job.version)):

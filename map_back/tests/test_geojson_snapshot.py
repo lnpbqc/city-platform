@@ -29,7 +29,8 @@ def test_source_removal_keeps_semantic_export_stable_identity_and_poi_edit(clien
     aid, version = layer['asset_id'], layer['asset_version']
     with SessionLocal() as session:
         snapshot = ready_snapshot(session, aid, version)
-        assert snapshot and snapshot.feature_count == 3 and len(snapshot.sha256) == 64
+        assert snapshot and snapshot.feature_count == 3 and snapshot.validated
+        assert not hasattr(snapshot, "sha256")
         root, _, entry = published_files(session.get(Asset, aid))
         (root / entry).unlink()
         rows = list(session.scalars(select(SpatialObject).where(SpatialObject.asset_id == aid).order_by(SpatialObject.feature_index)))
@@ -63,9 +64,9 @@ def test_legacy_backfill_verifies_content_and_is_repeatable(client):
             row.properties_null = False
         session.commit()
         first = ensure_snapshot(session, aid, version)
-        digest = first.sha256
+        assert first.validated and first.feature_count == 2
         session.commit()
-        assert ensure_snapshot(session, aid, version).sha256 == digest
+        assert ensure_snapshot(session, aid, version) is first
     assert json.loads(''.join(iter_export(aid, version))) == original
 
 
@@ -119,3 +120,31 @@ def test_canonical_reader_honors_poi_disconnect_cancellation(client):
                 next(iter_members(session, layer['asset_id'], layer['asset_version']))
     finally:
         cancellation.reset(token)
+
+
+@pytest.mark.parametrize('corruption', ['missing_feature', 'feature_gap', 'missing_member', 'member_gap'])
+def test_snapshot_completion_requires_full_contiguous_records(client, corruption):
+    from app.models import GeoJSONMember
+    from app.services.geojson_snapshot import SnapshotWriter
+    layer = upload(client, json.dumps(document(2)).encode()).json()
+    aid, version = layer['asset_id'], layer['asset_version']
+    with SessionLocal() as session:
+        session.execute(delete(GeoJSONSnapshot).where(GeoJSONSnapshot.asset_id == aid))
+        writer = SnapshotWriter(session, aid, version)
+        for feature in document(2)['features']:
+            writer.feature(feature)
+        writer.member('source', {'name': '来源'})
+        if corruption == 'missing_feature':
+            session.execute(delete(SpatialObject).where(SpatialObject.asset_id == aid, SpatialObject.feature_index == 1))
+        elif corruption == 'feature_gap':
+            row = session.scalar(select(SpatialObject).where(SpatialObject.asset_id == aid, SpatialObject.feature_index == 1))
+            row.feature_index = 3
+        elif corruption == 'missing_member':
+            session.execute(delete(GeoJSONMember).where(GeoJSONMember.asset_id == aid))
+        else:
+            row = session.scalar(select(GeoJSONMember).where(GeoJSONMember.asset_id == aid))
+            row.ordinal = 2
+        with pytest.raises(ValueError, match='顺序|数量'):
+            writer.complete()
+        assert ready_snapshot(session, aid, version) is None
+        session.rollback()

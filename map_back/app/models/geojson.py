@@ -10,7 +10,6 @@ class GeoJSONSnapshot(Base):
     asset_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     asset_version: Mapped[str] = mapped_column(String(32), primary_key=True)
     feature_count: Mapped[int] = mapped_column(Integer)
-    sha256: Mapped[str] = mapped_column(String(64))
     validated: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
