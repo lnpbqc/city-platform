@@ -1,3 +1,4 @@
+import * as displayRules from '../src/map/displayRules.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -15,7 +16,7 @@ const javascript = ts.transpileModule(descriptor.scriptSetup.content.replaceAll(
 const create = new Function('require', 'defineProps', 'defineEmits', 'defineExpose', 'exports', 'window', 'document', `${javascript}
   return { onMapSelection, inspectedSelection, onMapReady, clearObjectSelection, beginDraw, drawing, objectsOpen, toggleObjects, onNavigation, toggleMode, cameraMoving, shownWeather, restoreWorkspace, captureWorkspace, clearScene, changeLayer, setOpacity, viewLayers, timeAxis, timeAxisHeight, queryNearby, selectNearby, nearbyOpen, nearbyItems, nearbyLoading, nearbyUnavailable, nearbyError, captureDisplayView, openDisplayRegion, home,
     startCalibration, changeCalibration, pickCalibrationPivot, publishCalibration, cancelCalibration, blockedTilesAsset, calibrationError, calibrationMatrix,
-    viewportWidth, sidebar, sidebarVisible, rightPaneVisible, openLayers, closeObjects, regionOpen, workspace }
+    viewportWidth, sidebar, sidebarVisible, rightPaneVisible, openLayers, closeObjects, regionOpen, workspace, nearbyKinds }
 `)
 const geometry = { type: 'Polygon', coordinates: [[[113, 23], [114, 23], [114, 24], [113, 23]]] }
 function setup(options = {}) {
@@ -59,6 +60,7 @@ function setup(options = {}) {
   const scope = vue.effectScope()
   const panel = scope.run(() => create(name => {
     if (name === '../api/api') return { calibrateTiles: options.calibrateTiles, getNearbyPois: options.nearby ?? (async () => ({ items: [], unavailable_layers: [] })) }
+    if (name === '../map/displayRules') return displayRules
     if (name === 'vue') return { ...vue, onMounted() {}, onBeforeUnmount: hook => hooks.push(hook) }
     if (name === '@lucide/vue') return {}
     if (name === '../composables/useObjects') return { useObjects: () => objects }
@@ -342,14 +344,14 @@ test('nearby queries only enabled POI layers and reports unavailable local index
   const calls = []
   const ctx = setup({ nearby: async body => { calls.push(body); return { items: [], unavailable_layers: ['external'] } } })
   ctx.props.layers = [
-    { id: 'poi', category: 'POI', attached: true, visible: true, asset_id: 'asset', asset_version: '1' },
-    { id: 'hidden', category: 'POI', attached: true, visible: false, asset_id: 'hidden', asset_version: '1' },
-    { id: 'external', category: 'POI', attached: true, visible: true },
+    { id: 'poi', category: '生活设施', display_summary: { poi: 1, point: 0, road: 0, geometry: 0, empty: 0, normalized: 0 }, attached: true, visible: true, asset_id: 'asset', asset_version: '1' },
+    { id: 'hidden', category: '生活设施', display_summary: { poi: 1, point: 0, road: 0, geometry: 0, empty: 0, normalized: 0 }, attached: true, visible: false, asset_id: 'hidden', asset_version: '1' },
+    { id: 'external', category: '生活设施', display_summary: { poi: 1, point: 0, road: 0, geometry: 0, empty: 0, normalized: 0 }, attached: true, visible: true },
     { id: 'building', category: '建筑', attached: true, visible: true, asset_id: 'building', asset_version: '1' },
   ]
   await vue.nextTick()
   await ctx.panel.queryNearby({ longitude: 113, latitude: 23 })
-  assert.deepEqual(calls[0], { longitude: 113, latitude: 23, radius_m: 1000, limit: 20,
+  assert.deepEqual(calls[0], { longitude: 113, latitude: 23, radius_m: 1000, limit: 20, display_kinds: ['poi'],
     layers: [{ layer_id: 'poi', asset_id: 'asset', version: '1' }] })
   assert.equal(ctx.panel.nearbyOpen.value, true)
   assert.deepEqual([...ctx.panel.nearbyUnavailable.value], ['external'])
@@ -362,7 +364,7 @@ test('nearby queries only enabled POI layers and reports unavailable local index
 test('new ground clicks and layer visibility changes invalidate stale nearby responses', async () => {
   const pending = []
   const ctx = setup({ nearby: () => new Promise(resolve => pending.push(resolve)) })
-  ctx.props.layers = [{ id: 'poi', category: 'POI', attached: true, visible: true, asset_id: 'asset', asset_version: '1' }]
+  ctx.props.layers = [{ id: 'poi', category: '生活设施', display_summary: { poi: 1, point: 0, road: 0, geometry: 0, empty: 0, normalized: 0 }, attached: true, visible: true, asset_id: 'asset', asset_version: '1' }]
   await vue.nextTick()
   const first = ctx.panel.queryNearby({ longitude: 113, latitude: 23 })
   const second = ctx.panel.queryNearby({ longitude: 114, latitude: 23 })
@@ -379,6 +381,36 @@ test('new ground clicks and layer visibility changes invalidate stale nearby res
   assert.equal(ctx.panel.nearbyOpen.value, false)
   assert.deepEqual([...ctx.panel.nearbyItems.value], [])
   ctx.cleanup()
+})
+
+test('nearby type checkboxes query ordinary-only layers and cancel obsolete filters', async t => {
+  const calls = []
+  const ctx = setup({ nearby: (body, signal) => new Promise(resolve => calls.push({ body, signal, resolve })) })
+  t.after(ctx.cleanup)
+  ctx.props.layers = [{ id: 'points', display_summary: { point: 3, poi: 0 }, attached: true, visible: true, asset_id: 'asset', asset_version: '1' }]
+  await vue.nextTick()
+  await ctx.panel.queryNearby({ longitude: 121.5, latitude: 25 })
+  assert.equal(ctx.panel.nearbyOpen.value, true, 'allow choosing ordinary points when no POI layer exists')
+  assert.equal(calls.length, 0)
+  assert.deepEqual([...ctx.panel.nearbyKinds.value], ['poi'])
+  ctx.panel.nearbyKinds.value = ['point']
+  await vue.nextTick()
+  assert.deepEqual(calls[0].body.display_kinds, ['point'])
+  assert.equal(calls[0].body.layers[0].layer_id, 'points')
+  ctx.panel.nearbyKinds.value = ['poi', 'point']
+  await vue.nextTick()
+  assert.equal(calls[0].signal.aborted, true)
+  calls[0].resolve({ items: [{ object_id: 'stale' }], unavailable_layers: [] })
+  calls[1].resolve({ items: [{ object_id: 'latest' }], unavailable_layers: [] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(ctx.panel.nearbyItems.value[0].object_id, 'latest')
+  ctx.panel.nearbyKinds.value = []
+  await vue.nextTick()
+  assert.equal(calls[1].signal.aborted, true)
+  assert.deepEqual([...ctx.panel.nearbyItems.value], [])
+  assert.equal(ctx.panel.nearbyLoading.value, false)
+  assert.equal(calls.length, 2)
+  assert.equal(ctx.props.layers[0].visible, true, 'query filters never change map visibility')
 })
 
 test('removing the drawing layer cancels and stale completion cannot select the replacement layer', async () => {

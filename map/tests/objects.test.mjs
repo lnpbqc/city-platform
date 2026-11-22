@@ -44,7 +44,7 @@ const flush = async () => { await new Promise(setImmediate); await nextTick() }
 const polygon = { type: 'Polygon', coordinates: [[[112, 22], [114, 22], [114, 24], [112, 22]]] }
 
 test('POI picks read lightweight details and return to the authoritative page', async t => {
-  const { app, objects } = setup([{ ...first, category: 'POI' }])
+  const { app, objects } = setup([{ ...first, category: '生活设施', display_summary: { poi: 1, point: 0, road: 0, geometry: 0, empty: 0, normalized: 0 } }])
   t.after(() => app.unmount())
   await flush()
   const previous = listCalls.length

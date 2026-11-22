@@ -382,6 +382,10 @@ def version_record(asset: Asset, version: AssetVersion):
     with SessionLocal() as lookup:
         render = describe(lookup, asset.id, version.version)
         expired = expired_source(lookup, asset.id, version.version)
+    from sqlalchemy.orm import object_session
+    from app.models import ObjectIndex
+    session = object_session(version)
+    state = session.get(ObjectIndex, (asset.id, version.version)) if session else None
     created_at = version.created_at
     external = asset.source_kind == "external"
     return {"asset_id": asset.id, "version": version.version,
@@ -389,7 +393,7 @@ def version_record(asset: Asset, version: AssetVersion):
             "source_kind": asset.source_kind, "protected": asset.protected, "source": asset.source,
             "coordinate_description": asset.coordinate_description,
             "entry_url": f'/api/assets/{asset.id}/versions/{version.version}/geojson' if expired else version.entry_url,
-            "render": render,
+            "render": render, "display_summary": state.display_summary if state else None,
             "byte_size": None if external else sum(item["size"] for item in version.file_manifest) if version.file_manifest is not None else version.byte_size,
             "file_count": None if external else len(version.file_manifest) if version.file_manifest is not None else version.file_count,
             "sha256": version.sha256, "file_checksums": version.file_manifest or [], "bounds": version.bounds,
@@ -429,6 +433,9 @@ def asset_record(session: Session, asset: Asset, detail=False, inspect_files=Tru
     from app.services.rendering import describe, expired_source
     fields = ("id", "original_name", "type", "entry_url", "byte_size", "file_count", "uploaded_at", "discovered_at", "status", "error", "current_version", "source_kind", "protected", "name", "source", "coordinate_description")
     result = {key: getattr(asset, key) for key in fields}
+    from app.models import ObjectIndex
+    state = session.get(ObjectIndex, (asset.id, asset.current_version))
+    result['display_summary'] = state.display_summary if state else None
     version = session.get(AssetVersion, (asset.id, asset.current_version))
     expired = expired_source(session, asset.id, asset.current_version)
     result['render'] = describe(session, asset.id, asset.current_version)

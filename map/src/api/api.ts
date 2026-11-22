@@ -5,11 +5,11 @@ import type { DisplayRegion, DisplayRegionView } from '../map/displayRegions'
 import type { SceneInput, SceneRecord, NetworkRecord, RunInput, RunRecord, RunSnapshot, RunResult, RunQuery } from '../simulation/simulationTypes'
 import type { TemporalContext, TimeLayerQuery, TimeSeriesQuery, TimeSeriesRecord } from '../temporal/temporalTypes'
 import { publishApiEvent } from './apiEvents.ts'
-import type { MapLayerReference, MapViewportResult, NearbyPoi, ObjectSummary, TilesGroundAnchor } from '../layers/types'
+import type { MapLayerReference, MapViewportResult, NearbyPoi, NearbyPointKind, ObjectSummary, TilesGroundAnchor } from '../layers/types'
 
 export const getMapViewport = (body: MapLayerReference & { bbox: [number, number, number, number]; width: number; height: number; meters_per_pixel?: number; road_max_level?: number }, signal?: AbortSignal) =>
   request<MapViewportResult>('/api/map/viewport', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal })
-export const getNearbyPois = (body: { layers: MapLayerReference[]; longitude: number; latitude: number; radius_m?: number; limit?: number }, signal?: AbortSignal) =>
+export const getNearbyPois = (body: { layers: MapLayerReference[]; longitude: number; latitude: number; radius_m?: number; limit?: number; display_kinds?: NearbyPointKind[] }, signal?: AbortSignal) =>
   request<{ items: NearbyPoi[]; unavailable_layers: string[] }>('/api/map/nearby', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal })
 export const getMapObject = (id: string, signal?: AbortSignal) => request<ObjectRecord>(`/api/map/objects/${encodeURIComponent(id)}`, { signal })
 export const pickMapRoad = (body: MapLayerReference & { object_ids?: string[]; display_group_id?: string; render_key?: string; longitude: number; latitude: number }, signal?: AbortSignal) =>

@@ -46,7 +46,6 @@ const createEmptyPoi = computed(
   () =>
     mode.value === "upload" &&
     kind.value === "geojson" &&
-    category.value === "POI" &&
     emptyPoi.value,
 );
 const busy = ref(false);
@@ -255,7 +254,7 @@ onBeforeUnmount(() => {
             >
           </div>
           <label
-            v-if="mode === 'upload' && kind === 'geojson' && category === 'POI'"
+            v-if="mode === 'upload' && kind === 'geojson'"
           >
             <span
               ><input v-model="emptyPoi" type="checkbox" /> 创建空 POI

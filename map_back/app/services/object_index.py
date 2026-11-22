@@ -4,7 +4,7 @@ import json
 import math
 from uuid import NAMESPACE_URL, uuid5
 
-from sqlalchemy import delete, func, insert, select
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.orm import Session
 
 from app.services.assets import lock_catalog, published_files
@@ -12,6 +12,7 @@ from app.services.builtin_assets import BUILTIN_LAYERS, CAMPUS_KEYS, builtin_ass
 from app.models import Asset, AssetVersion, ObjectIndex, SpatialObject
 from app.services.geojson_stream import members, check_cancel
 from app.services.spatial import area_m2, parse_geometry, representative_coordinates
+from app.services.display_rules import KINDS, classify, normalize_geometry
 
 
 def object_id(asset_id: str, version: str, feature_index: int):
@@ -44,7 +45,7 @@ def _record(asset, version, ordinal, geometry, properties, kind, name):
                   "manual" if "人工" in str(properties.get("来源", "")) else
                   "dataset" if properties else "geometry_model")
     return {"id": object_id(asset.id, version.version, ordinal), "asset_id": asset.id, "asset_version": version.version,
-            "feature_index": ordinal, "type": kind, "name": name, "height_m": height, "level": level,
+            "feature_index": ordinal, "type": kind, "display_kind": classify(geometry, properties), "name": name, "height_m": height, "level": level,
             "semantic_source": source, "confidence": confidence, "coordinates": representative_coordinates(geometry),
             "geometry": geometry, "properties": properties, "search_text": json.dumps(properties, ensure_ascii=False, allow_nan=False),
             "area_m2": area_m2(geometry), "west": envelope[0], "south": envelope[1], "east": envelope[2], "north": envelope[3]}
@@ -78,7 +79,10 @@ def _records(asset: Asset, version: AssetVersion, cancel=None, *, snapshot=None)
         properties = {} if feature.get("properties") is None else feature["properties"]
         if not isinstance(properties, dict):
             raise ValueError("Feature属性必须是对象或null")
-        geometry = feature.get("geometry")
+        geometry, removed = normalize_geometry(feature.get("geometry"))
+        if snapshot:
+            snapshot.normalized = getattr(snapshot, 'normalized', 0) + removed
+        feature = {**feature, "geometry": geometry}
         if geometry is not None and not isinstance(geometry, dict):
             raise ValueError("Feature几何必须是对象或null")
         native_kind = properties.get("object_type", properties.get("类型"))
@@ -106,8 +110,11 @@ def index_asset(session: Session, asset: Asset, version: AssetVersion | None = N
             else:
                 existing.status, existing.error = "ready", ""
             session.flush()
+            ensure_display_summary(session, asset.id, version.version)
             return existing
     if existing is not None:
+        if existing.status == "ready":
+            ensure_display_summary(session, asset.id, version.version)
         return existing
     status, error = "unavailable", "该资产类型未提供本地对象索引"
     if asset.source_kind == "external":
@@ -121,7 +128,10 @@ def index_asset(session: Session, asset: Asset, version: AssetVersion | None = N
                     SpatialObject.asset_version == version.version))
                 snapshot = SnapshotWriter(session, asset.id, version.version, cancel) if asset.type == "geojson" else None
                 batch = []
+                summary = {kind: 0 for kind in KINDS}
+                summary['normalized'] = 0
                 for record in _records(asset, version, cancel, snapshot=snapshot):
+                    summary[record['display_kind']] += 1
                     batch.append(record)
                     if len(batch) == 500:
                         check_cancel(cancel)
@@ -131,15 +141,43 @@ def index_asset(session: Session, asset: Asset, version: AssetVersion | None = N
                     session.execute(insert(SpatialObject), batch)
                 if snapshot:
                     snapshot.complete()
+                    summary['normalized'] = getattr(snapshot, 'normalized', 0)
             status, error = "ready", ""
         except (OSError, ValueError, TypeError, KeyError) as cause:
             status, error = "invalid", str(cause)[:1000]
     elif asset.status != "active":
         return None
-    state = ObjectIndex(asset_id=asset.id, asset_version=version.version, status=status, error=error)
+    state = ObjectIndex(asset_id=asset.id, asset_version=version.version, status=status, error=error,
+                        display_summary=summary if status == "ready" else None)
     session.add(state)
     session.flush()
     return state
+
+
+def ensure_display_summary(session, asset_id, version):
+    """Backfill once from indexed geometries, including expired raw sources."""
+    state = session.get(ObjectIndex, (asset_id, version))
+    if not state or state.status != 'ready' or state.display_summary is not None:
+        return state.display_summary if state else None
+    summary = {kind: 0 for kind in KINDS}
+    summary['normalized'] = 0
+    rows = session.execute(select(SpatialObject.id, SpatialObject.geometry, SpatialObject.properties)
+        .where(SpatialObject.asset_id == asset_id, SpatialObject.asset_version == version)
+        .execution_options(yield_per=500))
+    batch = []
+    for row in rows:
+        check_cancel(None)
+        kind = classify(row.geometry, row.properties)
+        summary[kind] += 1
+        batch.append({'id': row.id, 'display_kind': kind})
+        if len(batch) == 500:
+            session.execute(update(SpatialObject), batch)
+            batch.clear()
+    if batch:
+        session.execute(update(SpatialObject), batch)
+    state.display_summary = summary
+    session.flush()
+    return summary
 
 
 def sync_indexes(session: Session):

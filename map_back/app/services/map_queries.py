@@ -10,10 +10,11 @@ from sqlalchemy.orm import load_only
 from sqlalchemy.orm import Session
 
 from app.errors import ApiProblem
-from app.models import Asset, SpatialObject
+from app.models import Asset, SpatialObject, TimeSeriesSnapshot
 from app.schemas.objects import ObjectFilters
 from app.services.object_queries import _available, _conditions, referenced_layer_category
 from app.services.spatial import parse_bbox
+from app.services.display_rules import classify, point_cell, point_style, point_weight
 from app.cruds.spatial_index import candidates
 from app.services.road_style import RANK, road_rank, classification, road_groups, signature
 from app.schemas.map_queries import LayerReference
@@ -64,7 +65,7 @@ def vertices(geometry):
 def lightweight(session, identities):
     # SQL projection avoids reading a potentially enormous line or polygon for a card.
     columns = [getattr(SpatialObject, name) for name in ('id', 'asset_id', 'asset_version', 'feature_index', 'type',
-               'name', 'height_m', 'level', 'semantic_source', 'confidence', 'coordinates', 'properties')]
+               'name', 'height_m', 'level', 'semantic_source', 'confidence', 'coordinates', 'properties', 'display_kind')]
     point_geometry = case((func.json_extract(SpatialObject.geometry, '$.type') == 'Point', SpatialObject.geometry), else_=None)
     rows = session.execute(select(*columns, point_geometry.label('point_geometry'))
                            .where(SpatialObject.id.in_(identities))).mappings()
@@ -78,7 +79,7 @@ def lightweight(session, identities):
 
 def light_output(record, layer_id=None):
     return {'object_id': record['id'], 'asset': {'asset_id': record['asset_id'], 'version': record['asset_version']},
-            'layer_id': layer_id, 'type': record['type'], 'name': record['name'], 'height_m': record['height_m'],
+            'layer_id': layer_id, 'type': record['type'], 'display_kind': record['display_kind'], 'name': record['name'], 'height_m': record['height_m'],
             'level': record['level'], 'semantic_source': record['semantic_source'], 'confidence': record['confidence'],
             'coordinates': record['coordinates'], 'geometry': record['geometry'], 'properties': record['properties'],
             'feature_index': record['feature_index'] if record['feature_index'] >= 0 else None}
@@ -117,6 +118,7 @@ def meters_per_pixel(body):
 
 def feature_for(row, weight=0):
     return {'type':'Feature','id':row.id,'geometry':row.geometry,'properties':row.properties,
+            '__display':{'kind':classify(row.geometry, row.properties)},
             '__object':{'object_id':row.id,'feature_index':row.feature_index,
                         'asset':{'asset_id':row.asset_id,'version':row.asset_version},'weight':weight}}
 
@@ -139,7 +141,7 @@ def road_batches(groups):
 
 
 def explicit_road(properties):
-    return 'highway' in properties or ('fclass' in properties and classification(properties) in RANK)
+    return classify({'type': 'LineString'}, properties) == 'road'
 
 
 def road_features(session, body, windows, mpp, mask, *, explicit_only=False):
@@ -187,55 +189,61 @@ def road_features(session, body, windows, mpp, mask, *, explicit_only=False):
                        for line in lines]
             feature['geometry'] = {**geometry, 'coordinates': cleaned[0] if clipped.geom_type == 'LineString' else cleaned}
             feature['__object']['source_object_ids'] = group
-            feature['__display'] = {'road_class': classification(representative.properties), 'road_rank': segments[representative.id][0]}
+            feature['__display'] = {'kind': 'road', 'road_class': classification(representative.properties), 'road_rank': segments[representative.id][0]}
             yield feature
 
 
 def viewport(body: ViewportInput, session: Session):
     category = validate_reference(session,body)
+    temporal = session.scalar(select(TimeSeriesSnapshot.asset_id).where(
+        TimeSeriesSnapshot.asset_id == body.asset_id, TimeSeriesSnapshot.asset_version == body.version,
+        TimeSeriesSnapshot.document != {})) is not None
     windows, mpp = bbox_windows(body.bbox), meters_per_pixel(body)
     mask = parse_bbox(','.join(map(str,body.bbox)))
     span = (body.bbox[2]-body.bbox[0]) % 360 or 360
     tolerance = max(span/body.width,(body.bbox[3]-body.bbox[1])/body.height)*.75
     truncated = False
-    if category == '道路':
-        display = road_features(session, body, windows, mpp, mask)
-    elif category == 'POI':
-        from app.services.poi_style import poi_style
-        west,south,east,north = body.bbox
-        columns,rows = min(128,max(1,body.width//32)),min(128,max(1,body.height//32))
-        cells = {}
-        for row in candidates(session,body.asset_id,body.version,windows,point_only=True,properties=True):
-            if not viewport_contains_point(row, windows):
+    cells = {}
+    for row in candidates(session, body.asset_id, body.version, windows, properties=True, endpoints=True):
+        if row.geometry_type not in ('Point', 'MultiPoint'):
+            continue
+        properties = json.loads(row.properties)
+        kind = classify({'type': row.geometry_type}, properties)
+        if not temporal and kind != 'poi':
+            continue
+        style = point_style(properties, kind, mpp)
+        if not style['eligible']:
+            continue
+        weight = point_weight(properties)
+        points = ([row.west, row.south],) if row.geometry_type == 'Point' else load_display(session, row.id).geometry['coordinates']
+        for position in points:
+            lon, lat = position[:2]
+            if not any(west <= lon <= east and south <= lat <= north for west,south,east,north in windows):
                 continue
-            style = poi_style(json.loads(row.properties),mpp)
-            if not style['eligible']:
+            cell = point_cell(lon, lat, mpp)
+            key = (-weight, -style['priority'], row.id, tuple(position))
+            previous = cells.get(cell)
+            if previous is None or key < previous[0]:
+                cells[cell] = (key, row.id, weight, style, kind, position)
+    def mixed_features():
+        grouped = {}
+        for item in sorted(cells.values(), key=lambda item: item[0]):
+            grouped.setdefault(item[1], []).append(item)
+        for identity, items in grouped.items():
+            _, _, weight, style, kind, _ = items[0]
+            feature = feature_for(load_display(session, identity), weight)
+            if feature['geometry']['type'] == 'MultiPoint':
+                feature['geometry'] = {**feature['geometry'], 'coordinates': [item[-1] for item in items]}
+            feature['__display'] = {'kind': kind, 'poi_category': style['category'],
+                                    'priority': style['priority'], 'name': style['name']}
+            yield feature
+        yield from road_features(session, body, windows, mpp, mask, explicit_only=True)
+        for row in candidates(session, body.asset_id, body.version, windows, properties=True, endpoints=True):
+            if row.geometry_type in ('Point', 'MultiPoint'):
                 continue
-            cell = (min(columns-1,int(((row.west-west)%360)/span*columns)),
-                    min(rows-1,int((row.south-south)/max(north-south,1e-12)*rows)))
-            weight = row.weight if isinstance(row.weight,(int,float)) and math.isfinite(row.weight) else 0
-            key = (-weight,-style['priority'],row.id)
-            bucket = cells.setdefault(cell,[])
-            bucket.append((key,row.id,weight,style))
-            bucket.sort(key=lambda value:value[0])
-            del bucket[4:]
-        ranked = sorted((item for bucket in cells.values() for item in bucket),key=lambda value:value[0])
-        truncated = len(ranked) > MAX_FEATURES
-        def selected_pois():
-            for _,identity,weight,style in ranked[:MAX_FEATURES]:
-                feature = feature_for(load_display(session,identity),weight)
-                feature['__display'] = {'poi_category':style['category'],'priority':style['priority'],'name':style['name']}
-                yield feature
-        display = selected_pois()
-    else:
-        def generic_features():
-            yield from road_features(session, body, windows, mpp, mask, explicit_only=True)
-            for row in candidates(session,body.asset_id,body.version,windows,properties=True,endpoints=True):
-                visible = (viewport_contains_point(row, windows) if row.geometry_type == 'Point'
-                           else not explicit_road(json.loads(row.properties)))
-                if visible:
-                    yield feature_for(load_display(session,row.id),row.weight)
-        display = generic_features()
+            if classify({'type': row.geometry_type}, json.loads(row.properties)) != 'road':
+                yield feature_for(load_display(session,row.id),row.weight)
+    display = mixed_features()
     features,vertex_count,byte_count = [],0,128
     for feature in display:
         if feature is None:
@@ -244,7 +252,7 @@ def viewport(body: ViewportInput, session: Session):
         geometry = feature['geometry']
         if not geometry:
             continue
-        if '__display' not in feature and geometry['type'] != 'Point':
+        if feature.get('__display', {}).get('kind') not in ('road', 'poi', 'point'):
             clipped = shape(geometry).intersection(mask).simplify(tolerance,preserve_topology=True)
             if clipped.is_empty:
                 continue
@@ -323,6 +331,8 @@ def nearby_windows(longitude, latitude, radius):
 
 
 def nearby(body: NearbyInput, session: Session):
+    if not body.display_kinds:
+        return {'items': [], 'unavailable_layers': []}
     windows = nearby_windows(body.longitude, body.latitude, body.radius_m)
     ranked, unavailable, seen = [], [], set()
     for reference in body.layers:
@@ -337,10 +347,14 @@ def nearby(body: NearbyInput, session: Session):
                 unavailable.append(reference.layer_id)
                 continue
             raise
-        if category != 'POI':
-            raise ApiProblem(422, 'VALIDATION_ERROR', '附近查询仅支持 POI 图层')
-        for row in candidates(session, reference.asset_id, reference.version, windows, point_only=True):
-            distance = GEOD.inv(body.longitude, body.latitude, row.west, row.south)[2]
+        for row in candidates(session, reference.asset_id, reference.version, windows, properties=True, endpoints=True):
+            props = json.loads(row.properties)
+            if row.geometry_type not in ('Point', 'MultiPoint') or classify({'type': row.geometry_type}, props) not in body.display_kinds:
+                continue
+            point = load_display(session, row.id).geometry
+            positions = [point['coordinates']] if point['type'] == 'Point' else point['coordinates']
+            distance = min(GEOD.inv(body.longitude, body.latitude, *position[:2])[2] for position in positions)
+            # The object is represented once even for a multi-point place.
             if distance <= body.radius_m:
                 ranked.append((distance, row.id, reference.layer_id))
                 ranked.sort()

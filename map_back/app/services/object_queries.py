@@ -162,6 +162,7 @@ def _output(row: SpatialObject, layer_refs, clipped=None, preferred_layer=None):
     geometry = row.geometry if clipped is None else clipped
     return {"object_id": row.id, "asset": {"asset_id": row.asset_id, "version": row.asset_version},
             "layer_id": preferred_layer or layer_refs.get((row.asset_id, row.asset_version)), "type": row.type,
+            "display_kind": row.display_kind,
             "name": row.name, "height_m": row.height_m, "level": row.level, "semantic_source": row.semantic_source,
             "confidence": row.confidence, "geometry": geometry, "properties": row.properties,
             "coordinates": row.coordinates if clipped is None else representative_coordinates(clipped),

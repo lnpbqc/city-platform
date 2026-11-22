@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { hasRoads } from "../map/displayRules"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { LoaderCircle, Save, Play, Square, Plus, RefreshCw, Crosshair, History, Settings2, X, ChartNoAxesCombined } from '@lucide/vue'
 import UiTooltip from '../components/common/UiTooltip.vue'
@@ -118,6 +119,11 @@ const shownWeather = computed(() => fixedWeather.value ? snapshot.value?.request
 function submit() { return submitRun(shownWeather.value) }
 const replayPositions = ref<{ baseline: number[] | null; blocked: number[] | null }>({ baseline: null, blocked: null })
 const mapLayers = ref<MapLayer[]>([])
+function sceneHasRoads(state: SceneLayerState) {
+  const layer = [...mapLayers.value, ...props.layers].find(item => item.id === state.layer_id
+    && item.asset_id === state.asset?.asset_id && item.asset_version === state.asset?.version)
+  return layer ? hasRoads(layer) : false
+}
 const temporal = useTemporalLayers(() => mapLayers.value, () => controller)
 const { time, resolution, rate, playing, maximum, position, times, loading: timeLoading, metadataLoading, counts, errors: timeErrors, allMissing } = temporal
 const graph = computed(() => preview.value ? network.value : resultNetwork.value)
@@ -359,7 +365,7 @@ defineExpose({ captureWorkspace, restoreWorkspace, cancelRestore, isReady, canCa
         </section><section class="config-group"><div class="section-heading"><h2>阻断边</h2><span>{{ draft.blocked_edges.length }} / {{ network?.edges.length ?? 0 }}</span></div>
         <p class="hint">点击地图道路或勾选列表，使用相同的边ID。</p>
         <ul class="edge-list"><li v-for="edge in network?.edges ?? []" :key="edge.id"><label><input type="checkbox" :checked="draft.blocked_edges.includes(edge.id)" :aria-label="`阻断 ${edge.id}`" @change="editEdge(edge.id)"><span>{{ edge.id }}</span><small>{{ number(edge.length_m) }} m</small></label></li></ul>
-        </section><section class="config-group"><h2>固定图层</h2><details class="scene-layers"><summary>固定图层与状态 · {{ draft.layers.length }}</summary><div v-for="layer in draft.layers" :key="layer.layer_id" class="scene-layer"><label><input v-model="layer.map_attached" type="checkbox" :aria-label="`加入场景 ${layerName(layer.layer_id)}`">{{ layerName(layer.layer_id) }}<small>{{ layer.asset?.version ?? '底图' }}</small></label><div v-if="layer.map_attached" class="scene-layer-controls"><label><input v-model="layer.map_visible" type="checkbox" :aria-label="`显示场景 ${layerName(layer.layer_id)}`">显示</label><input v-model.number="layer.map_opacity" type="range" min="0" max="1" step="0.05" :aria-label="`场景透明度 ${layerName(layer.layer_id)}`"><span>{{ Math.round(layer.map_opacity * 100) }}%</span><label v-if="layer.category === '道路' || layer.category === '线状网络'">道路显示到<select :value="layer.road_max_level ?? 2" :aria-label="`场景道路显示到 ${layerName(layer.layer_id)}`" @change="layer.road_max_level = Number(($event.target as HTMLSelectElement).value)"><option v-for="level in 4" :key="level" :value="level">第 {{ level }} 级</option></select></label></div></div></details>
+        </section><section class="config-group"><h2>固定图层</h2><details class="scene-layers"><summary>固定图层与状态 · {{ draft.layers.length }}</summary><div v-for="layer in draft.layers" :key="layer.layer_id" class="scene-layer"><label><input v-model="layer.map_attached" type="checkbox" :aria-label="`加入场景 ${layerName(layer.layer_id)}`">{{ layerName(layer.layer_id) }}<small>{{ layer.asset?.version ?? '底图' }}</small></label><div v-if="layer.map_attached" class="scene-layer-controls"><label><input v-model="layer.map_visible" type="checkbox" :aria-label="`显示场景 ${layerName(layer.layer_id)}`">显示</label><input v-model.number="layer.map_opacity" type="range" min="0" max="1" step="0.05" :aria-label="`场景透明度 ${layerName(layer.layer_id)}`"><span>{{ Math.round(layer.map_opacity * 100) }}%</span><label v-if="sceneHasRoads(layer)">道路显示到<select :value="layer.road_max_level ?? 2" :aria-label="`场景道路显示到 ${layerName(layer.layer_id)}`" @change="layer.road_max_level = Number(($event.target as HTMLSelectElement).value)"><option v-for="level in 4" :key="level" :value="level">第 {{ level }} 级</option></select></label></div></div></details>
       </section></fieldset>
           <p v-if="historical" class="hint">历史快照 · 场景 v{{ run?.scene_version }}。从历史编辑会创建新场景草稿。</p>
         </section>

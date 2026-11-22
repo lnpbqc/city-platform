@@ -30,10 +30,17 @@ test('POI card emphasizes place information and collapses raw and technical fiel
 })
 test('nearby panel distinguishes empty, loading, failure and unavailable layers', async () => {
   const panel = component('NearbyPoiPanel')
-  const base = { items: [], layers: [{ id: 'external', name: '外部地点' }], loading: false, error: '', unavailable: [] }
+  const base = { items: [], layers: [{ id: 'external', name: '外部地点' }], loading: false, error: '', unavailable: [], kinds: ['poi'] }
   const render = props => renderToString(vue.createSSRApp(panel, { ...base, ...props }))
-  assert.match(await render({}), /1 公里内暂无 POI/)
+  assert.match(await render({}), /1 公里内暂无符合类型的点/)
+  assert.match(await render({}), /附近点/)
+  assert.match(await render({}), /type="checkbox"[^>]*value="poi"[^>]*checked/)
+  assert.match(await render({}), /普通点/)
+  assert.match(await render({ kinds: [] }), /请选择点类型/)
   assert.match(await render({ loading: true }), /正在查询/)
   assert.match(await render({ error: '服务离线' }), /服务离线/)
   assert.match(await render({ unavailable: ['external'] }), /外部地点.*本地索引/)
+  const ordinary = await render({ kinds: ['point'], items: [{ object_id: 'node/42', display_kind: 'point', properties: {}, distance_m: 3, layer_id: 'external' }] })
+  assert.match(ordinary, /普通点.*node\/42/)
+  assert.doesNotMatch(ordinary, /未命名 POI/)
 })

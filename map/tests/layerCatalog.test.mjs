@@ -71,7 +71,10 @@ function setup(options = {}) {
       }
       if (options.loadPending) {
         layer.status = 'loading'
-        return options.loadPending.then(() => { layer.status = 'ready' })
+        return options.loadPending.then(() => {
+          layer.status = 'ready'
+          if (options.resetVisibilityOnLoad) layer.visible = true
+        })
       }
       layer.status = 'ready'
     },
@@ -559,6 +562,39 @@ test('refresh while a resource is loading preserves its pending saved appearance
   assert.deepEqual([layer.visible, layer.opacity], [false, 0.4])
   assert.deepEqual(saves, [])
   app.unmount()
+})
+
+test('visibility changed during resource loading is saved and reapplied after late load completion', async t => {
+  const resource = deferred()
+  records = [{ ...record, map_attached: true, map_visible: true }]
+  const { app, catalog, calls } = setup({ loadPending: resource.promise, resetVisibilityOnLoad: true })
+  t.after(() => app.unmount())
+  await flush()
+  const layer = catalog.layers.value.find(item => item.id === record.id)
+  catalog.toggleVisibility(layer)
+  await flush()
+  assert.equal(layer.visible, false)
+  assert.equal(saves.at(-1).map_visible, false)
+  resource.resolve()
+  await flush()
+  assert.equal(layer.status, 'ready')
+  assert.equal(layer.visible, false)
+  assert.equal(calls.appearances.at(-1).visible, false)
+  assert.equal(calls.load, 1)
+})
+
+test('hiding an attached failed layer updates visibility without implicitly retrying its load', async t => {
+  records = [{ ...record, map_attached: true, map_visible: true }]
+  const { app, catalog, calls } = setup({ loadError: true })
+  t.after(() => app.unmount())
+  await flush()
+  const layer = catalog.layers.value.find(item => item.id === record.id)
+  assert.equal(layer.status, 'error')
+  catalog.toggleVisibility(layer)
+  await flush()
+  assert.equal(layer.visible, false)
+  assert.equal(saves.at(-1).map_visible, false)
+  assert.equal(calls.load, 1)
 })
 
 test('deleting a registration cancels its pending opacity save and removes its map state', async (t) => {

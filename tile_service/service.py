@@ -27,11 +27,11 @@ from shapely import get_coordinates, line_merge, make_valid, remove_repeated_poi
 from shapely.geometry import MultiLineString, mapping, shape
 
 from app.services.geojson_stream import features
-from app.services.poi_style import poi_style
+from app.services.display_rules import classify, normalize_geometry, point_cell, point_style, point_weight
 from app.services.road_style import RANK, classification, road_groups, signature
 
 TOOL_VERSION = '2.79.0'
-RECIPE = 'geojson-v2'
+RECIPE = 'geojson-v4'
 MAX_ZOOM = 16
 logger = logging.getLogger(__name__)
 
@@ -236,28 +236,21 @@ def display_properties(feature, profile):
                  'marker-color', 'marker-size', 'marker-symbol')
     props = {key: original[key] for key in whitelist if key in original and isinstance(original[key], (str, int, float, bool))}
     props.update(object_id=feature['__object']['object_id'], feature_index=feature['__object']['feature_index'])
-    family = (feature.get('geometry') or {}).get('type', '').replace('Multi', '')
-    explicit_road = 'highway' in original or 'fclass' in original and classification(original) in RANK
-    if profile == 'roads' or profile == 'generic' and family != 'Point' and explicit_road:
+    kind = classify(feature.get('geometry'), original)
+    props['display_kind'] = kind
+    if kind == 'road':
         props.update(road_class=classification(original), road_rank=RANK.get(classification(original), 99))
-        props['road_renderable'] = family == 'LineString'
+        props['road_renderable'] = True
         props['name'] = original.get('name') or original.get('名称') or ''
-    if profile == 'poi':
-        style = poi_style(original, 0)
+    if kind in ('poi', 'point'):
+        style = point_style(original, kind, 0)
         props.update(poi_category=style['category'], priority=style['priority'], name=style['name'])
-        props['background_eligible'] = bool(style['name'])
+        props['background_eligible'] = kind == 'poi' and bool(style['name'])
         props['max_scale'] = next((scale for scale in (float('inf'), 20, 5, 1)
-                                   if poi_style(original, scale)['eligible']), 0)
+                                   if point_style(original, kind, scale)['eligible']), 0)
         if props['max_scale'] == float('inf'):
             props['max_scale'] = -1
-        for key in ('importance', 'weight', 'priority'):
-            try:
-                weight = float(original.get(key))
-                if math.isfinite(weight):
-                    props['weight'] = weight
-                    break
-            except (ValueError, TypeError):
-                continue
+        props['weight'] = point_weight(original)
     return props
 
 
@@ -267,9 +260,11 @@ def prepare(source, directory, profile, cancelled):
     db = sqlite3.connect(spool)
     db.execute('CREATE TABLE features(id TEXT PRIMARY KEY, idx INTEGER UNIQUE, feature TEXT NOT NULL)')
     db.execute('CREATE TABLE expected(id TEXT PRIMARY KEY, idx INTEGER, group_id TEXT, seen INTEGER DEFAULT 0)')
+    db.execute('CREATE TABLE point_cells(kind TEXT, zoom INTEGER, x INTEGER, y INTEGER, id TEXT, weight REAL, priority INTEGER, PRIMARY KEY(kind,zoom,x,y))')
+    db.execute('CREATE TABLE point_zoom(id TEXT PRIMARY KEY, zoom INTEGER)')
     segments, degrees = {}, Counter()
     count = before_vertices = after_vertices = source_props = render_props = 0
-    contains_roads = profile == 'roads'
+    contains_roads = False
     bounds = [180., 90., -180., -90.]
     identities = hashlib.sha256()
     try:
@@ -279,6 +274,12 @@ def prepare(source, directory, profile, cancelled):
             identity, index = meta.get('object_id'), meta.get('feature_index')
             if not isinstance(identity, str) or not identity or type(index) is not int or index < 0:
                 raise ValueError('Every feature requires stable __object identity and original index')
+            count += 1
+            identities.update(json.dumps([identity, index], separators=(',', ':'), ensure_ascii=False).encode('utf8') + b'\n')
+            normalized, _ = normalize_geometry(feature.get('geometry'))
+            if normalized is None:
+                continue
+            feature = {**feature, 'geometry': normalized}
             geometry, before = geometry_for_display(feature)
             props = display_properties(feature, profile)
             contains_roads = contains_roads or 'road_rank' in props
@@ -286,7 +287,7 @@ def prepare(source, directory, profile, cancelled):
             db.execute('INSERT INTO features VALUES(?,?,?)', (identity, index, json.dumps(rendered, ensure_ascii=False, allow_nan=False)))
             if count % 1000 == 0:
                 db.commit()
-            if profile in ('roads', 'generic') and geometry.geom_type in ('LineString', 'MultiLineString'):
+            if geometry.geom_type in ('LineString', 'MultiLineString'):
                 # Original endpoints avoid introducing topology through precision snapping.
                 coords = feature['geometry']['coordinates']
                 lines = [coords] if geometry.geom_type == 'LineString' else coords
@@ -296,17 +297,32 @@ def prepare(source, directory, profile, cancelled):
                     endpoints = (tuple(coords[0][:2]), tuple(coords[-1][:2]))
                     key_feature = {'id': identity, 'properties': feature.get('properties') or {}}
                     segments[identity] = (index, signature(key_feature), endpoints)
+            if props['display_kind'] in ('poi', 'point'):
+                coordinates = list(get_coordinates(geometry))
+                for zoom in range(MAX_ZOOM):
+                    for lon, lat in coordinates:
+                        mpp = 156543.033928 * math.cos(math.radians(lat)) / 2 ** zoom
+                        # The viewer floors its zoom, then applies the exact
+                        # scale threshold. Include candidates one level early.
+                        style = point_style(feature.get('properties') or {}, props['display_kind'], mpp / 2)
+                        if not style['eligible']:
+                            continue
+                        x, y = point_cell(lon, lat, mpp)
+                        db.execute('''INSERT INTO point_cells VALUES(?,?,?,?,?,?,?) ON CONFLICT(kind,zoom,x,y) DO UPDATE
+                            SET id=excluded.id,weight=excluded.weight,priority=excluded.priority
+                            WHERE excluded.weight>weight OR excluded.weight=weight AND
+                            (excluded.priority>priority OR excluded.priority=priority AND excluded.id<id)''',
+                            (props['display_kind'], zoom, x, y, identity, props['weight'], style['priority']))
             box = geometry.bounds
             bounds = [min(bounds[0], box[0]), min(bounds[1], box[1]), max(bounds[2], box[2]), max(bounds[3], box[3])]
-            count += 1
             before_vertices += before
             after_vertices += len(get_coordinates(geometry))
             source_props += len(json.dumps(feature.get('properties') or {}, ensure_ascii=False).encode('utf8'))
             render_props += len(json.dumps(props, ensure_ascii=False).encode('utf8'))
-            identities.update(json.dumps([identity, index], separators=(',', ':'), ensure_ascii=False).encode('utf8') + b'\n')
         db.commit()
-        if not count:
+        if not db.execute('SELECT 1 FROM features LIMIT 1').fetchone():
             raise ValueError('No renderable features')
+        db.execute('INSERT INTO point_zoom SELECT id,MIN(zoom) FROM point_cells GROUP BY id')
         groups = road_groups(segments, degrees)
         emitted = set()
         display_count = 0
@@ -314,15 +330,14 @@ def prepare(source, directory, profile, cancelled):
             def emit(item):
                 nonlocal display_count
                 # Road density is handled by scale filtering, never random drop.
-                if profile == 'roads' or profile == 'generic' and 'road_rank' in item['properties']:
+                if item['properties']['display_kind'] == 'road':
                     # Conservative at the Web Mercator latitude limit. The viewer
                     # applies its exact local meters-per-pixel threshold as well.
                     rank = item['properties']['road_rank']
                     item['tippecanoe'] = {'minzoom': (0, 9, 11, 13)[rank] if rank <= 3 else 0}
-                elif profile == 'poi':
-                    scale = item['properties']['max_scale']
-                    minimum = MAX_ZOOM if not item['properties']['background_eligible'] else {-1: 0, 20: 9, 5: 11, 1: 13}.get(scale, MAX_ZOOM)
-                    item['tippecanoe'] = {'minzoom': minimum}
+                elif item['properties']['display_kind'] in ('poi', 'point'):
+                    minimum = db.execute('SELECT zoom FROM point_zoom WHERE id=?', (item['properties']['object_id'],)).fetchone()
+                    item['tippecanoe'] = {'minzoom': minimum[0] if minimum else MAX_ZOOM}
                 output.write(json.dumps(item, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n')
                 props = item['properties']
                 db.execute('INSERT INTO expected(id,idx,group_id) VALUES(?,?,?)',
@@ -618,7 +633,7 @@ def create_app(config=None, *, start_worker=True):
 
     @app.post('/internal/jobs', dependencies=[Depends(authorized)])
     def submit(payload: JobRequest):
-        if payload.profile not in ('roads', 'poi', 'generic') or payload.recipe != RECIPE or payload.source_mode not in ('pull', 'push'):
+        if payload.profile not in ('auto', 'roads', 'poi', 'generic') or payload.recipe != RECIPE or payload.source_mode not in ('pull', 'push'):
             raise HTTPException(422, 'Unsupported render profile or recipe')
         try:
             check_source_url(config, payload.source_url, payload.asset_id, payload.version)

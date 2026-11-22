@@ -11,6 +11,7 @@ import {
   type LayerMapState,
 } from '../layers/types.ts'
 import type { CampusKey } from '../map/campuses'
+import { hasPois } from '../map/displayRules.ts'
 import { defaultCampus } from '../map/campuses.ts'
 import type { MapController } from '../map/mapController'
 import { moveTarget } from '../layers/layerTree.ts'
@@ -119,7 +120,12 @@ export function useLayerCatalog(
     const loading = Promise.resolve(getController()?.load(layer))
     layer.visible = visible
     const finished: Promise<void> = loading.finally(() => {
-      if (loadingLayers.get(layer.id) === finished) loadingLayers.delete(layer.id)
+      if (loadingLayers.get(layer.id) !== finished) return
+      loadingLayers.delete(layer.id)
+      if (!disposed && layer.attached) {
+        layer.visible = layer.map_visible ?? layer.visible
+        getController()?.appearance(layer)
+      }
     })
     loadingLayers.set(layer.id, finished)
     return finished
@@ -213,7 +219,7 @@ export function useLayerCatalog(
           if (sourceChanged) {
             getController()?.remove(layer)
             // Campus changes rebind the shared default state; custom source edits require an explicit join.
-            if (!mapped.builtin && !calibratedUpdate && !(mapped.category === 'POI' && record.map_attached)) {
+            if (!mapped.builtin && !calibratedUpdate && !(hasPois(mapped) && record.map_attached)) {
               layer.visible = record.map_visible ?? layer.visible
               layer.opacity = record.map_opacity ?? layer.opacity
               persistState(layer, stateFor(layer, false))
@@ -265,7 +271,7 @@ export function useLayerCatalog(
     }
   }
   function toggleVisibility(layer: MapLayer) {
-    if (!layer.attached || layer.status === 'error')
+    if (!layer.attached)
       void joinLayer(layer)
     else {
       layer.visible = !layer.visible

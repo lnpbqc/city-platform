@@ -165,13 +165,61 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(stats['contains_roads'])
 
     def test_poi_scale_whitelist_and_first_finite_explicit_weight(self):
-        item = feature('0', [[113, 23], [113.001, 23]], amenity='hospital', name='中心医院', importance='3.5', weight=8)
+        item = feature('0', [113, 23], amenity='hospital', name='中心医院', importance='3.5', weight=8)
+        item['geometry']['type'] = 'Point'
         prepare(self.write_source([item]), self.root, 'poi', lambda: None)
         output = json.loads((self.root / 'render.jsonl').read_text(encoding='utf8'))
         self.assertEqual(output['properties']['weight'], 3.5)
         self.assertEqual(output['properties']['max_scale'], 20)
         self.assertTrue(output['properties']['background_eligible'])
-        self.assertEqual(output['tippecanoe']['minzoom'], 9)
+        zoom = math.floor(math.log2(156543.033928 * math.cos(math.radians(23)) / 20))
+        self.assertEqual(output['tippecanoe']['minzoom'], zoom)
+
+    def test_mixed_content_ignores_profile_and_retains_null_source_identity(self):
+        road = feature('0', [[113, 23], [113.001, 23]])
+        poi = feature('1', [113.01, 23], amenity='hospital', name='医院')
+        poi['geometry']['type'] = 'Point'
+        ordinary = feature('2', [113.02, 23])
+        ordinary['geometry']['type'] = 'Point'
+        ordinary['properties'] = {}
+        empty = feature('3', [])
+        empty['geometry'] = None
+        stats = prepare(self.write_source([road, poi, ordinary, empty]), self.root, 'generic', lambda: None)
+        items = [json.loads(line) for line in (self.root / 'render.jsonl').read_text(encoding='utf8').splitlines()]
+        self.assertEqual(stats['feature_count'], 4)
+        self.assertEqual(stats['display_feature_count'], 3)
+        self.assertEqual({item['properties']['display_kind'] for item in items}, {'road', 'poi', 'point'})
+        self.assertTrue(stats['contains_roads'])
+
+    def test_point_density_has_stable_weighted_winner_without_losing_high_zoom_points(self):
+        items = []
+        for index in range(80):
+            item = feature(str(index), [113 + index * .000001, 23])
+            item['geometry']['type'] = 'Point'
+            item['properties'] = {'weight': index}
+            items.append(item)
+        prepare(self.write_source(items), self.root, 'auto', lambda: None)
+        output = [json.loads(line) for line in (self.root / 'render.jsonl').read_text(encoding='utf8').splitlines()]
+        self.assertEqual(len(output), len(items))
+        self.assertEqual([item['properties']['object_id'] for item in output if item['tippecanoe']['minzoom'] == 0], ['79'])
+        self.assertTrue(all(item['tippecanoe']['minzoom'] <= 16 for item in output))
+        original = (self.root / 'render.jsonl').read_bytes()
+        (self.root / 'spool.sqlite3').unlink()
+        prepare(self.write_source(list(reversed(items))), self.root, 'auto', lambda: None)
+        self.assertEqual(original, (self.root / 'render.jsonl').read_bytes())
+
+    def test_ordinary_weights_cannot_delay_poi_minzoom(self):
+        ordinary = feature('0', [121.5, 25], weight=10000)
+        ordinary['geometry']['type'] = 'Point'
+        poi = feature('1', [121.5, 25], amenity='cafe', name='咖啡')
+        poi['geometry']['type'] = 'Point'
+        stats = prepare(self.write_source([ordinary, poi]), self.root, 'auto', lambda: None)
+        output = {item['properties']['object_id']: item for item in map(json.loads, (self.root / 'render.jsonl').read_text(encoding='utf8').splitlines())}
+        self.assertEqual(stats['feature_count'], 2)
+        self.assertEqual(stats['display_feature_count'], 2)
+        self.assertLess(output['1']['tippecanoe']['minzoom'], 16)
+        self.assertEqual(output['0']['tippecanoe']['minzoom'], 0)
+        self.assertFalse(output['0']['properties']['background_eligible'])
 
 
 if __name__ == '__main__':

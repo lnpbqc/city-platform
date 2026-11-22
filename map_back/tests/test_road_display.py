@@ -71,7 +71,8 @@ def test_roads_scale_boundaries_and_hidden_geometries(client):
     for count, (_,mpp) in enumerate(values,1):
         result = view(client,layer,mpp,road_max_level=4)
         assert result.status_code == 200, result.text
-        assert len(result.json()['features']) == count
+        # The construction line and pedestrian area use ordinary geometry rules.
+        assert len(result.json()['features']) == count + 2
     assert view(client,layer,-1).status_code == 422
 
 

@@ -27,6 +27,7 @@ class ObjectTemporal(BaseModel):
 
 
 class ObjectOutput(BaseModel):
+    display_kind: str | None = None
     object_id: str
     asset: AssetVersionRef
     layer_id: str | None

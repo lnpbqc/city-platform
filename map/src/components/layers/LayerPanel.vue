@@ -11,6 +11,9 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
+  Eye,
+  EyeOff,
+  Minus,
 } from '@lucide/vue'
 import LayerItem from './LayerItem.vue'
 import type { MapLayer } from '../../layers/types'
@@ -53,7 +56,16 @@ const visibleLayers = computed(() =>
         .includes(search.value.toLowerCase()),
   ),
 )
-const groups = computed(() => layerGroups(visibleLayers.value).filter(group => group.layers.length))
+const groups = computed(() => layerGroups(visibleLayers.value).filter(group => group.layers.length).map(group => {
+  const members = props.layers.filter(layer => layer.id !== 'basemap' && layer.attached && layer.category === group.category)
+  const count = members.filter(layer => layer.visible).length
+  return { ...group, visibility: count === 0 ? false : count === members.length ? true : 'mixed' as const }
+}))
+function toggleGroupVisibility(category: string) {
+  const members = props.layers.filter(layer => layer.id !== 'basemap' && layer.attached && layer.category === category)
+  const visible = !members.some(layer => layer.visible)
+  for (const layer of members) if (layer.visible !== visible) emit('toggle', layer)
+}
 function toggleGroup(category: string) {
   if (folded.value.has(category)) folded.value.delete(category)
   else folded.value.add(category)
@@ -122,8 +134,10 @@ function toggleGroup(category: string) {
         :key="group.category"
         class="layer-group"
       >
+        <div class="group-heading">
         <button
           class="group-title"
+          :aria-label="`折叠或展开${group.category}分类`"
           :aria-expanded="!folded.has(group.category)"
           @click="toggleGroup(group.category)"
         >
@@ -133,6 +147,16 @@ function toggleGroup(category: string) {
           /><ChevronDown v-else :size="14" /><span>{{ group.category }}</span
           ><span>{{ group.layers.length }}</span>
         </button>
+        <UiTooltip :text="group.visibility === 'mixed' ? '部分可见，点击隐藏整组' : group.visibility ? '隐藏整组' : '显示整组'">
+          <button class="group-visibility icon-button" type="button"
+            :aria-label="`${group.visibility ? '隐藏' : '显示'}${group.category}分类全部图层`"
+            :aria-pressed="group.visibility" @click="toggleGroupVisibility(group.category)">
+            <Minus v-if="group.visibility === 'mixed'" :size="16" aria-hidden="true" />
+            <Eye v-else-if="group.visibility" :size="16" aria-hidden="true" />
+            <EyeOff v-else :size="16" aria-hidden="true" />
+          </button>
+        </UiTooltip>
+        </div>
         <div v-if="!folded.has(group.category)">
           <LayerItem
             v-for="layer in group.layers"
@@ -305,10 +329,15 @@ function toggleGroup(category: string) {
   padding: 7px 4px 14px;
 }
 .layer-scroll:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.group-heading { display: flex; align-items: center; padding-right: 8px; }
+.group-visibility { width: 36px; height: 36px; color: #64748b; }
+.group-visibility[aria-pressed="true"], .group-visibility[aria-pressed="mixed"] { color: var(--blue); }
+.group-visibility:focus-visible, .group-title:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .group-title {
   height: 37px;
   display: flex;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 0 17px;
   gap: 7px;
   color: #748296;
@@ -408,6 +437,7 @@ function toggleGroup(category: string) {
 }
 @media (max-width: 767px) {
   .panel-heading :is(.add-data, .icon-button), .panel-footer .icon-button { min-width: 44px; min-height: 44px; }
+  .group-visibility { min-width: 44px; min-height: 44px; }
 }
 @media (max-height: 560px) {
   .panel-heading { height: 43px; padding-inline: 12px; }

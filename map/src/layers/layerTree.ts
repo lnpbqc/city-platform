@@ -8,8 +8,7 @@ export function orderedLayers(layers: MapLayer[]) {
   return [...layers].sort((left, right) => (left.order ?? 0) - (right.order ?? 0) || left.id.localeCompare(right.id))
 }
 export function layerGroups(layers: MapLayer[]) {
-  const aliases: Record<string, string> = { 三维建筑: '建筑', 三维模型: '建筑', 线状网络: '道路' }
-  const group = (layer: MapLayer) => aliases[layer.category] ?? layer.category
+  const group = (layer: MapLayer) => layer.category
   const ordered = orderedLayers(layers)
   const custom = [...new Set(layers.map(group).filter(category => !categories.includes(category)))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
   return [...categories, ...custom].map(category => ({ category, layers: ordered.filter(layer => group(layer) === category) }))

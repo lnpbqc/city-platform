@@ -7,6 +7,7 @@ import type { Feature, LineString, MultiLineString, MultiPolygon, Polygon } from
 import type { GeometryDocument, MapViewportFeature, MapViewportResult } from '../layers/types'
 import type { TileView, TileRender } from './tileViewport'
 import { clipPolygon, mergeParts, tileBounds, vertexCount, viewTiles } from './tileGeometry.ts'
+import { pointCell, pointWeight } from './displayRules.ts'
 
 class RangeCache implements Source {
   private source: FetchSource
@@ -36,13 +37,14 @@ let archiveUrl = ''
 const active = new Map<number, AbortController>()
 
 function allowed(properties: Record<string, unknown>, view: TileView, profile: string) {
-  if (profile === 'roads' || typeof properties.road_rank === 'number') {
+  if (properties.display_kind === 'point') return false
+  if (properties.display_kind === 'road' || !properties.display_kind && (profile === 'roads' || typeof properties.road_rank === 'number')) {
     if (properties.road_renderable === false) return false
     const rank = Number(properties.road_rank ?? 2)
     const scaleRank = view.meters_per_pixel > 20 ? 0 : view.meters_per_pixel > 5 ? 1 : view.meters_per_pixel > 1 ? 2 : 3
     return rank <= Math.min(scaleRank, (view.road_max_level ?? 2) - 1)
   }
-  if (profile === 'poi') {
+  if (properties.display_kind === 'poi' || !properties.display_kind && profile === 'poi') {
     const maximum = Number(properties.max_scale ?? 1)
     return properties.background_eligible === true && (maximum < 0 || view.meters_per_pixel <= maximum)
   }
@@ -101,23 +103,40 @@ async function load(render: TileRender, view: TileView, signal: AbortSignal): Pr
         const count = vertexCount(geometry)
         if (!count) continue
         vertices += count
-        if (vertices > 100_000 || !byId.has(identity) && byId.size >= 2000) { overflow = true; break }
+        const isPoint = geometry.type === 'Point' || geometry.type === 'MultiPoint'
+        if (vertices > 100_000 || !isPoint && !byId.has(identity) && byId.size >= 2000) { overflow = true; break }
         const previous = byId.get(identity)
         if (previous) previous.parts.push(geometry)
         else byId.set(identity, { parts: [geometry], feature: {
           type: 'Feature', id: identity, geometry, properties: item.properties,
           __object: { object_id: identity, feature_index: Number(item.properties.feature_index),
             asset: { asset_id: view.asset_id, version: view.version }, weight: Number(item.properties.weight ?? 0) },
-          __display: { road_class: item.properties.road_class as string | undefined,
+          __display: { kind: item.properties.display_kind as import('./displayRules').DisplayKind, road_class: item.properties.road_class as string | undefined,
             road_rank: item.properties.road_rank as number | undefined, poi_category: item.properties.poi_category as string | undefined,
             priority: Number(item.properties.priority ?? 0), name: item.properties.name as string | undefined } } })
       }
       if (overflow) break
     }
     if (overflow) continue
-    const features = [...byId.values()].map(({ feature, parts }) => ({ ...feature, geometry: mergeParts(parts) }))
+    const merged = [...byId.values()].map(({ feature, parts }) => ({ ...feature, geometry: mergeParts(parts) }))
+    const cells = new Set<string>()
+    const features = merged.sort((a, b) => pointWeight(b.properties) - pointWeight(a.properties)
+      || Number(b.properties.priority ?? 0) - Number(a.properties.priority ?? 0) || a.id.localeCompare(b.id))
+      .filter(feature => {
+        const geometry = feature.geometry
+        if (geometry.type !== 'Point' && geometry.type !== 'MultiPoint') return true
+        const points = geometry.type === 'Point' ? [geometry.coordinates as number[]] : geometry.coordinates as number[][]
+        const visible = points.filter(coordinates => {
+          const key = pointCell(coordinates[0]!, coordinates[1]!, view.meters_per_pixel)
+          if (cells.has(key)) return false
+          cells.add(key)
+          return true
+        })
+        if (geometry.type === 'MultiPoint') feature.geometry = { ...geometry, coordinates: visible }
+        return visible.length > 0
+      })
     const result: MapViewportResult = { type: 'FeatureCollection', features, truncated: zoom < targetZoom }
-    if (new TextEncoder().encode(JSON.stringify(result)).byteLength <= 10 * 1024 ** 2) return result
+    if (features.length <= 2000 && new TextEncoder().encode(JSON.stringify(result)).byteLength <= 10 * 1024 ** 2) return result
   }
   throw new Error(roadFidelity ? '道路瓦片超出保真显示预算，使用视野数据' : '当前视野瓦片超出显示预算')
 }

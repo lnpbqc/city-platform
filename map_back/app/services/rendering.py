@@ -18,7 +18,7 @@ from app.database import SessionLocal, STORAGE_DIR
 from app.models import Asset, AssetVersion, Layer, ObjectIndex, SpatialObject, TimeSeriesSnapshot
 from app.models.render import RenderJob
 
-RECIPE = 'geojson-v2'
+RECIPE = 'geojson-v4'
 RENDER_DIR = STORAGE_DIR / 'renders'
 logger = logging.getLogger('city.renders')
 
@@ -105,7 +105,7 @@ def push_source(remote_id, asset_id, version):
 
 
 def profile_for(category):
-    return {'道路': 'roads', '线状网络': 'roads', 'POI': 'poi'}.get(category, 'generic')
+    return 'auto'
 
 
 def eligible(session, asset, version):
@@ -113,6 +113,9 @@ def eligible(session, asset, version):
         return False
     index = session.get(ObjectIndex, (asset.id, version))
     if not index or index.status != 'ready' or session.get(TimeSeriesSnapshot, (asset.id, version)):
+        return False
+    if index.display_summary is not None and not any(index.display_summary.get(kind, 0)
+                                                    for kind in ('point', 'poi', 'road', 'geometry')):
         return False
     # Extruded footprints must continue to use the existing terrain placement.
     extrusion = func.json_extract(SpatialObject.properties, '$.map_extrude_height_m')

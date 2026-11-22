@@ -289,7 +289,7 @@ mock.module('cesium', {
     LabelGraphics: class { constructor(options) { Object.assign(this, options); if (options.text) this.text = new ConstantProperty(options.text) } },
     ConstantPositionProperty,
     Credit: Noop,
-    VerticalOrigin: { BOTTOM: 1 },
+    VerticalOrigin: { BOTTOM: 1, CENTER: 0 },
     HorizontalOrigin: { LEFT: -1, CENTER: 0, RIGHT: 1 },
     LabelStyle: { FILL_AND_OUTLINE: 2 },
     HeightReference: {
@@ -724,7 +724,7 @@ test('POI markers avoid overlap across layers using server weights', async t => 
     if (url.includes('/api/assets/')) return Response.json({ status: 'ready', entry_url: layer.url })
     const { layer_id } = JSON.parse(options.body)
     return Response.json({ type: 'FeatureCollection', features: [{ type: 'Feature', id: layer_id,
-      geometry: { type: 'Point', coordinates: [113, 23] }, properties: { name: layer_id },
+      geometry: { type: 'Point', coordinates: [113, 23] }, properties: { name: layer_id, amenity: 'cafe' },
       __object: { object_id: layer_id, feature_index: 0, asset: { asset_id: 'asset', version: '1' }, weight: layer_id === 'high' ? 20 : 1 } }], truncated: false })
   })
   t.mock.method(GeoJsonDataSource, 'load', async data => {
@@ -1236,6 +1236,10 @@ test('time updates reuse dynamic entities, preserve zero, hide missing and keep 
     items: [{ object_id: objectId, geometry: value === null ? null : { type: 'Point', coordinates: [113, 23] }, value, missing: value === null }] })
   controller.showTemporal(layer, frame(0))
   assert.equal(entity.show, true)
+  await controller.focusObject(layer.id, { object_id: objectId, type: 'point', display_kind: 'point', coordinates: [113, 23],
+    asset: { asset_id: 'asset-one', version: '1.0.0' }, properties: {} })
+  assert.deepEqual(viewer.lastResourceFlight?.resource, [entity], 'temporal points retain entity-based camera focus')
+  assert.equal(viewer.entities.values.length, 0, 'temporal data keeps its own marker and missing-value rules')
   controller.highlightObjects(layer.id, [objectId], objectId)
   controller.showTemporal(layer, frame(null))
   assert.equal(entity.show, false, 'highlight does not turn missing into a value')
@@ -1429,12 +1433,53 @@ test('point markers respect depth instead of rendering through solid buildings',
   geoRequest.resolve(data)
   await loading
   assert.equal(entity.billboard.disableDepthTestDistance.getValue(), 0)
-  assert.equal(entity.billboard.verticalOrigin.getValue(), 1)
+  assert.equal(entity.billboard.verticalOrigin.getValue(), 0)
   assert.equal(entity.point, undefined)
   layer.opacity = 0.4
   controller.appearance(layer)
   assert.equal(entity.billboard.color.getValue().alpha, 0.4)
   controller.destroy()
+})
+
+test('ordinary static points stay hidden and a selected POI has exactly one centered marker', async t => {
+  const { controller, layer } = setup()
+  t.after(() => controller.destroy())
+  Object.assign(layer, { id: 'mixed', asset_id: 'asset', asset_version: '1', source: '' })
+  const data = new GeoJsonDataSource()
+  const entity = (id, properties) => Object.assign(new Noop(), { id, billboard: {}, position: { getValue: () => ({ x: 100, y: 100 }) },
+    properties: { getValue: () => properties } })
+  const ordinary = entity('ordinary', { weight: 1000 })
+  const poi = entity('place', { name: '咖啡', amenity: 'cafe' })
+  data.entities.values = [ordinary, poi]
+  viewer.scene.cartesianToCanvasCoordinates = position => position
+  t.mock.method(globalThis, 'fetch', async url => Response.json(url.includes('/api/assets/')
+    ? { status: 'ready', entry_url: '/pinned' } : { type: 'FeatureCollection', features: [
+      { type: 'Feature', id: 'ordinary', geometry: { type: 'Point', coordinates: [113, 23] }, properties: { weight: 1000 } },
+      { type: 'Feature', id: 'place', geometry: { type: 'Point', coordinates: [113, 23] }, properties: { name: '咖啡', amenity: 'cafe' } },
+    ] }))
+  geoRequest.resolve(data)
+  await controller.load(layer)
+  assert.equal(ordinary.show, false)
+  assert.equal(poi.show, true, 'hidden ordinary points cannot consume the POI density cell')
+  controller.highlightObjects(layer.id, ['place'], 'place')
+  controller.showSelectedPoi(layer.id, { object_id: 'place', display_kind: 'poi', coordinates: [113, 23],
+    asset: { asset_id: 'asset', version: '1' }, properties: { amenity: 'cafe' } })
+  assert.equal(poi.show, false, 'hide the original glyph while the centered selected marker is shown')
+  assert.equal(viewer.entities.values.length, 1)
+  controller.showSelectedPoi(null, null)
+  assert.equal(viewer.entities.values.length, 0)
+  assert.equal(poi.show, true)
+  controller.showSelectedPoi(layer.id, { object_id: 'ordinary', display_kind: 'point', coordinates: [113, 23],
+    asset: { asset_id: 'asset', version: '1' }, properties: {} })
+  assert.equal(viewer.entities.values.length, 1)
+  assert.equal(ordinary.show, false)
+  layer.visible = false
+  controller.appearance(layer)
+  assert.equal(viewer.entities.values.length, 0)
+  layer.visible = true
+  controller.appearance(layer)
+  assert.equal(ordinary.show, false)
+  assert.equal(poi.show, true)
 })
 
 test('tilt orbits the visible ground target and keeps its distance and heading', () => {
@@ -2303,7 +2348,7 @@ test('grouped tile roads pick original segments using the fixed render key', asy
   t.after(() => { controller.destroy(); globalThis.Worker = previousWorker })
   Object.assign(layer, { id: 'roads', name: 'Roads', category: '道路', source: '', asset_id: 'asset', asset_version: '1',
     object_count: 2, builtin: true, url: '/data-files/asset/data.geojson',
-    render: { status: 'succeeded', recipe: 'geojson-v2', profile: 'roads', key: 'a'.repeat(64), url: '/archive.pmtiles' } })
+    render: { status: 'succeeded', recipe: 'geojson-v4', profile: 'roads', key: 'a'.repeat(64), url: '/archive.pmtiles' } })
   let pickBody, hideBackground = false, selectedResource, selectedFeature
   const tileData = () => hideBackground ? {type:'FeatureCollection',features:[],truncated:false} : ({
     type: 'FeatureCollection', features: [{ type: 'Feature', id: 'displaygroup',
@@ -2369,7 +2414,7 @@ for (const reason of ['obsolete-recipe', 'tile-budget']) {
     t.after(() => { controller.destroy(); if (previousWorker === undefined) delete globalThis.Worker; else globalThis.Worker = previousWorker })
     Object.assign(layer, { id: 'roads', name: 'Roads', category: '道路', source: '', asset_id: 'asset', asset_version: '1',
       object_count: 1, builtin: true, url: '/data-files/asset/data.geojson',
-      render: { status: 'succeeded', profile: 'roads', recipe: reason === 'obsolete-recipe' ? 'geojson-v1' : 'geojson-v2',
+      render: { status: 'succeeded', profile: 'roads', recipe: reason === 'obsolete-recipe' ? 'geojson-v1' : 'geojson-v4',
         key: 'a'.repeat(64), url: '/archive.pmtiles' } })
     let workers = 0, views = 0
     globalThis.Worker = class {

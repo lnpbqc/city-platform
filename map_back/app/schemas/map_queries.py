@@ -29,6 +29,7 @@ class ViewportInput(LayerReference):
 class NearbyInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     layers: list[LayerReference] = Field(max_length=100)
+    display_kinds: list[Literal['poi', 'point']] = Field(default_factory=lambda: ['poi'], max_length=2)
     longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
     latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
     radius_m: float = Field(default=1000, gt=0, le=1000, allow_inf_nan=False)

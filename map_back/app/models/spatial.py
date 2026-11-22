@@ -11,6 +11,7 @@ class ObjectIndex(Base):
     asset_version: Mapped[str] = mapped_column(String(32), primary_key=True)
     status: Mapped[str] = mapped_column(String(16))
     error: Mapped[str] = mapped_column(String(1000), default="")
+    display_summary: Mapped[dict | None] = mapped_column(JSON)
 
 
 class SpatialObject(Base):
@@ -22,6 +23,7 @@ class SpatialObject(Base):
     asset_version: Mapped[str] = mapped_column(String(32))
     feature_index: Mapped[int] = mapped_column(Integer)
     type: Mapped[str] = mapped_column(String(80), index=True)
+    display_kind: Mapped[str | None] = mapped_column(String(16), index=True)
     name: Mapped[str | None] = mapped_column(String)
     height_m: Mapped[float | None] = mapped_column(Float)
     level: Mapped[str | None] = mapped_column(String)

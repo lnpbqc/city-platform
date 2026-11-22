@@ -1,3 +1,4 @@
+import * as displayRules from '../src/map/displayRules.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -15,6 +16,7 @@ function component(name) {
   const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
   new Function('require', 'exports', js)(path => {
+    if (path === '../../map/displayRules') return displayRules
     if (path === 'vue') return vue
     if (path === '../../temporal/temporal') return temporal
     if (path === '../../map/poi') return poi

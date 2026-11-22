@@ -18,7 +18,7 @@
 | POI 快照 | `PUT /api/layers/{id}/poi-data` | multipart 提交 `file`、编辑时的 `asset_id` 和 `version`，发布新的受管快照并更新当前图层 |
 | POI 单点变更 | `POST /api/layers/{id}/poi-features` | JSON 提交单点新增、修改或删除，由服务端流式重写新快照 |
 | 地图视野 | `POST /api/map/viewport` | 固定资产版本的受控显示副本，携带原始对象身份及截断标志 |
-| 附近 POI | `POST /api/map/nearby` | 指定图层版本内按 WGS84 地表距离排序的 POI |
+| 附近点 | `POST /api/map/nearby` | 指定图层版本内按 WGS84 地表距离排序的 POI 或普通点 |
 | 地图轻量详情 | `GET /api/map/objects/{id}` | 地点卡片属性及坐标，避免传输完整线面几何 |
 | 资产 | `POST /api/assets/register` | 登记 HTTP(S) 或已有受管入口，重复位置返回 409 |
 | 资产 | `GET /api/assets`、`GET /api/assets/{id}` | 列表、元信息、文件清单及引用 |
@@ -44,7 +44,7 @@
 
 ## 通用规则
 
-POI 导入使用现有上传接口，设置 `category=POI` 和 `type=geojson`，文件须为 WGS84 Point 要素集合，空集合用于创建空 POI 图层。GeoJSON 上传及兼容 POI 快照接口上限为 1 GiB（1,073,741,824 字节），成功返回更新后的图层登记。若编辑时的资产引用已过期，返回 `409 POI_SNAPSHOT_CONFLICT`，客户端应重新加载后编辑。此前发布的文件与已有场景的固定引用继续有效。
+GeoJSON 使用现有上传接口，`category` 只表示目录分组，文件可混合点、线和面。上传及兼容 POI 快照接口上限为 1 GiB（1,073,741,824 字节），成功返回更新后的图层登记。若编辑时的资产引用已过期，返回 `409 POI_SNAPSHOT_CONFLICT`，客户端应重新加载后编辑。
 
 - JSON 使用 UTF-8。接口时间须带时区并按 UTC 输出；GeoJSON 使用 WGS84 经纬度，可选高程为米。相机位置经纬度为度、高度为米，`heading/pitch/roll` 为弧度。
 - 资产引用形如 `{"asset_id":"net-001","version":"1.0.0"}`。发布版本不可变，与 `tileset.json` 的格式版本独立。
@@ -75,7 +75,7 @@ POI 导入使用现有上传接口，设置 `category=POI` 和 `type=geojson`，
 
 ## 图层、资产与引用
 
-目录参数 `campus=university-town|huangpu` 选择默认资源，默认大学城；切换校区共用默认图层状态，替换对应资产绑定。`category` 为 1 至 80 字的分类字符串；预置分类包含底图、建筑、道路、POI、水体、专题、仿真结果，自定义分类原样返回并独立分组。旧三维建筑、三维模型、线状网络别名保持兼容。
+目录参数 `campus=university-town|huangpu` 选择默认资源，默认大学城。切换校区共用默认图层状态，替换对应资产绑定。`category` 为 1 至 80 字的分组名称，原样返回。图层、固定资产版本及资产输出增加只读 `display_summary`，分别统计 `poi/road/point/geometry/empty`，`normalized` 记录清理的空成员数量。对象输出的 `display_kind` 和视野响应的 `__display.kind` 使用相同类型。
 
 地图状态字段为 `map_attached/map_visible/map_opacity`。目录状态接口的 `order` 是从 0 开始的完整目录目标位置，较小值显示更靠前；后台原子重排。排序仅支持已核对的二维 GeoJSON，三维瓦片、拉伸面、含 Z 几何及未知远端资源返回 `orderable=false`，调整顺序返回 422。
 
@@ -133,13 +133,13 @@ GeoJSON 对象 ID 由资产 ID、版本和原始 Feature 序号生成 UUID5；�
 
 道路先按比例尺筛选。名称、编号和桥隧层级等属性兼容的二度连接线段组成显示线组，再按等级用完整线组应用预算。放不下的线组整组省略，并返回 `truncated: true`。其 `id` 为代表来源对象 UUID，`__object.source_object_ids` 列出原始分段，`__display.road_class/road_rank` 提供制图等级。`POST /api/map/road-pick` 接收同一图层引用、`object_ids`（最多 2,000 项）及 `longitude/latitude`，返回距离点击位置最近的原始对象和原始几何。分析路网仍使用原始分段。
 
-POI 先按中文类别、有效名称和比例尺确定背景显示资格，再在完整候选范围按显式权重、语义优先级和稳定 ID 选择候选。权重取 `importance/weight/priority` 首个有效数值，默认 0；每个空间格可提供多个候选，由前端统一避让。`__display.poi_category/priority/name` 提供显示类别、语义优先级和有效名称。附近查询独立于背景资格与显示抽稀：
+地点先按语义类别、有效名称和比例尺确定背景显示资格，再使用约 32px 的稳定网格，每格按显式权重、语义优先级及稳定 ID 选一个代表点。权重取 `importance/weight/priority` 首个有限数值，默认 0。`__display.poi_category/priority/name` 提供地点类别、优先级和名称。静态普通点不进入背景视野响应；包含时序数据的版本保留点几何。附近查询使用完整索引。
 
 ```json
 {"layers":[{"layer_id":"实际POI图层ID","asset_id":"实际资产ID","version":"1.0.0"}],"longitude":113.366746,"latitude":23.043612,"radius_m":1000,"limit":20}
 ```
 
-`POST /api/map/nearby` 的 `layers` 最多 100 项，由客户端提交已加入且已开启的 POI 图层；每项可指定 `campus`。半径默认且最大 1,000 米，数量默认且最大 20。返回 `{"items":[],"unavailable_layers":[]}`；对象含 `layer_id` 和 `distance_m`，按 WGS84 地表距离升序、对象 ID 稳定排序。抽稀隐藏点参与查询；无可用本地索引的图层列于 `unavailable_layers`，客户端须提示未参与查询。
+`POST /api/map/nearby` 的 `layers` 最多 100 项，客户端提交已加入且可见、包含所选点类型的图层，每项可指定 `campus`。可选 `display_kinds` 为 `poi`、`point` 的列表，省略时默认 `["poi"]`，空列表返回空结果。半径默认且最大 1,000 米，数量默认且最大 20。返回 `{"items":[],"unavailable_layers":[]}`，对象含 `display_kind`、`layer_id` 和 `distance_m`，按地表距离、对象 ID 稳定排序。背景隐藏点参与查询，MultiPoint 按最近成员计距且每个对象返回一次，无几何对象不参与。无可用本地索引的图层列于 `unavailable_layers`。
 
 `GET /api/map/objects/{id}` 返回轻量对象字段，Point 保留点几何供编辑，线面 `geometry=null`，保留原属性、坐标及 `feature_index`。已有 `GET /api/objects/{id}` 继续返回完整原始几何。
 
@@ -149,7 +149,7 @@ POI 先按中文类别、有效名称和比例尺确定背景显示资格，再�
 {"asset_id":"编辑时的资产ID","version":"1.0.0","operation":"update","object_id":"实际对象UUID","feature":{"type":"Feature","geometry":{"type":"Point","coordinates":[113.366746,23.043612]},"properties":{"name":"示例地点","category":"餐饮","address":"示例路"}}}
 ```
 
-`operation` 为 `add/update/delete`；修改、删除须指定 `object_id`，新增、修改须指定 Point `feature`。服务端保留未改属性及原文件其他字段，变更后流式生成新快照并返回图层登记。接口仅支持本地上传、未受保护的 POI 图层；提交及最终发布均检查预期资产/版本，冲突返回 `409 POI_SNAPSHOT_CONFLICT`。新建图层仍使用上传接口。
+`operation` 为 `add/update/delete`。修改、删除须指定 `object_id`，新增、修改须指定 Point `feature`。接口支持本地上传且未受保护的 GeoJSON 单点要素。服务端保留混合文件中的其他要素与属性，发布新快照并返回图层登记。提交及最终发布检查资产版本，冲突返回 `409 POI_SNAPSHOT_CONFLICT`。新建地点可用 `object_type=poi` 明确地点语义。
 
 ## 路网、场景与并发
 

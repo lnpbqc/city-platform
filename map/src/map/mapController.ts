@@ -1,3 +1,4 @@
+import { displayKind, objectDisplayKind, pointCell, pointWeight, normalizeGeometry } from './displayRules.ts'
 import { v4 as randomUUID } from 'uuid'
 import {
   Viewer,
@@ -55,7 +56,7 @@ import { simulationGeometry } from '../simulation/simulationGeometry.ts'
 import type { NetworkRecord, RunResult } from '../simulation/simulationTypes'
 import type { TimeSeriesRecord } from '../temporal/temporalTypes'
 import { temporalColor } from '../temporal/temporal.ts'
-import { poiCategory, poiIcon, poiName, propertyText, roadLevel, roadDisplayLevel } from './poi.ts'
+import { poiCategory, poiIcon, poiName, pointStyle, roadLevel, roadDisplayLevel } from './poi.ts'
 import { layoutPois, type PoiAnchor } from './poiLayout.ts'
 import { calibrationFrame, calibrationMatrix } from './tilesCalibration.ts'
 import type { TilesCalibrationOffsets } from './tilesCalibrationTypes.ts'
@@ -351,7 +352,7 @@ export function createMapController(
   }
   function entityObjectId(entry: Entry | undefined, entity: Entity) {
     if (!entry?.objectIds) return undefined
-    const id = entity.id.split('_')[0]!
+    const id = entity.id?.split('_')[0] ?? ''
     return entry?.objectIds?.includes(id) ? id : undefined
   }
   function paintEntity(entity: Entity, colorText: string, opacity: number, remember = true) {
@@ -395,7 +396,7 @@ export function createMapController(
     const resource = entry.resource
     if (resource instanceof GeoJsonDataSource) {
       for (const entity of resource.entities.values) {
-        const id = entity.id.split('_')[0]!
+        const id = entity.id?.split('_')[0] ?? ''
         const sources = entry.sources?.get(id) ?? [id]
         if (sources.some(source => highlightIds.has(source))) paintEntity(entity, activeObjectId && sources.includes(activeObjectId) ? '#f59e0b' : '#22c3ee', layer.opacity)
       }
@@ -451,7 +452,7 @@ export function createMapController(
     const [layer, entry] = match
     if (layer.type === '3dtiles' && !entry.resource) { onNotice('所选图层尚未加载，暂时无法定位对象。'); return }
     if (entry.resource instanceof Cesium3DTileset) { await locate(layer); return }
-    if (layer.category === 'POI' && object.coordinates?.length) {
+    if (entry.temporal === undefined && ['poi', 'point'].includes(objectDisplayKind(object)) && object.coordinates?.length) {
       showSelectedPoi(layerId, object)
       if (!selectedOverlay) return
       await viewer.flyTo(selectedOverlay, { duration: 0.8, offset: new HeadingPitchRange(0, CesiumMath.toRadians(-55), 400) })
@@ -464,7 +465,7 @@ export function createMapController(
       return
     }
     const entities = entry.resource?.entities.values.filter(entity => entityObjectId(entry, entity) === object.object_id
-      || entry.sources?.get(entity.id.split('_')[0]!)?.includes(object.object_id)) ?? []
+      || entry.sources?.get(entity.id?.split('_')[0] ?? '')?.includes(object.object_id)) ?? []
     try {
       const offset = new HeadingPitchRange(0, CesiumMath.toRadians(-55), object.type === 'point' ? 400 : 0)
       if (entities.length) {
@@ -502,6 +503,7 @@ export function createMapController(
     selectedOverlay = undefined
     selectedOverlayLayer = undefined
     selectedOverlayObject = undefined
+    declutterPois()
   }
 
   async function showSelectedRoad(layer: MapLayer, object: ObjectRecord) {
@@ -529,7 +531,9 @@ export function createMapController(
   function showSelectedPoi(layerId: string | null, object: ObjectRecord | null) {
     clearSelectedOverlay()
     const layer = [...entries.keys()].find(item => item.id === layerId)
-    if (!alive || !layer?.attached || !layer.visible || layer.category !== 'POI' || !object?.coordinates?.length
+    if (!alive || !layer?.attached || !layer.visible || !object?.coordinates?.length
+      || entries.get(layer)?.temporal !== undefined
+      || !['poi', 'point'].includes(objectDisplayKind(object))
       || layer.asset_id !== object.asset.asset_id || layer.asset_version !== object.asset.version) return
     selectedOverlayLayer = layerId!
     selectedOverlayObject = object
@@ -539,29 +543,50 @@ export function createMapController(
       point: { pixelSize: 15, color: Color.fromCssColorString('#f59e0b'), outlineColor: Color.WHITE, outlineWidth: 3,
         heightReference: HeightReference.CLAMP_TO_TERRAIN, disableDepthTestDistance: 0 },
     })
+    declutterPois()
     viewer.scene.requestRender()
   }
 
   function declutterPois() {
+    if (!alive) return
     const candidates: Parameters<typeof layoutPois>[0] = []
     const entities = new Map<string, Entity>()
+    let mpp: number | undefined
     for (const [layer, entry] of entries) {
-      if (layer.category !== 'POI' || !(entry.resource instanceof GeoJsonDataSource)) continue
-      const temporalIds = entry.temporal === undefined ? null : new Set(entry.temporal?.items.filter(item => !item.missing).map(item => item.object_id) ?? [])
+      if (entry.temporal !== undefined || !(entry.resource instanceof GeoJsonDataSource)) continue
       for (const entity of entry.resource.entities.values) {
+        if (!entity.billboard && !entity.point) continue
         const objectId = entityObjectId(entry, entity) ?? entity.id
-        if (!layer.attached || !layer.visible || temporalIds && !temporalIds.has(objectId)) { entity.show = false; continue }
+        const properties = entity.properties?.getValue?.(viewer.clock.currentTime) ?? {}
+        const kind = entry.styles?.get(objectId)?.kind ?? displayKind({ type: 'Point' }, properties)
+        if (kind === 'point' || selectedOverlayObject?.object_id === objectId && selectedOverlayLayer === layer.id) {
+          entity.show = false
+          continue
+        }
+        mpp ??= metersPerPixel()
+        const style = pointStyle(properties, kind, mpp)
+        if (!style.eligible) { entity.show = false; continue }
+        if (!layer.attached || !layer.visible) { entity.show = false; continue }
         const position = entity.position?.getValue(viewer.clock.currentTime)
         const screen = position && viewer.scene.cartesianToCanvasCoordinates?.(position)
         if (!screen) { entity.show = false; continue }
         const id = `${layer.id}:${entity.id}`
-        const text = entry.styles?.get(objectId)?.name ?? String(entity.label?.text?.getValue(viewer.clock.currentTime) ?? '')
-        candidates.push({ id, x: screen.x, y: screen.y, text, weight: entry.weights?.get(objectId) ?? 0,
-          priority: entry.styles?.get(objectId)?.priority ?? 0, selected: objectId === activeObjectId && layer.id === highlightLayerId, iconSize: 16 })
+        const text = style.name
+        candidates.push({ id, x: screen.x, y: screen.y, text, weight: entry.weights?.get(objectId) ?? pointWeight(properties),
+          priority: style.priority, selected: objectId === activeObjectId && layer.id === highlightLayerId, iconSize: 16 })
         entities.set(id, entity)
       }
     }
-    const layout = layoutPois(candidates, poiAnchors, text => labelContext?.measureText(text).width ?? text.length * 12)
+    const cells = new Map<string, typeof candidates[number]>()
+    for (const candidate of [...candidates].sort((a, b) => b.weight - a.weight || b.priority - a.priority || a.id.localeCompare(b.id))) {
+      const entity = entities.get(candidate.id)!
+      const position = entity.position?.getValue(viewer.clock.currentTime)
+      const coordinate = position && Cartographic.fromCartesian(position)
+      const cell = coordinate ? pointCell(CesiumMath.toDegrees(coordinate.longitude), CesiumMath.toDegrees(coordinate.latitude), mpp ?? 1) : candidate.id
+      if (!cells.has(cell) || candidate.selected) cells.set(cell, candidate)
+      entity.show = false
+    }
+    const layout = layoutPois([...cells.values()], poiAnchors, text => labelContext?.measureText(text).width ?? text.length * 12)
     poiAnchors.clear()
     for (const item of layout) {
       const entity = entities.get(item.id)!
@@ -1446,7 +1471,7 @@ export function createMapController(
     else {
       const color = Color.fromCssColorString(layer.color)
       for (const entity of resource.entities.values) {
-        if (layer.category === 'POI' && entity.label) {
+        if (entity.label) {
           entity.label.fillColor = new ConstantProperty(Color.fromCssColorString('#304459').withAlpha(layer.opacity))
           entity.label.outlineColor = new ConstantProperty(Color.WHITE.withAlpha(layer.opacity))
         }
@@ -1464,8 +1489,8 @@ export function createMapController(
           )
         if (entity.polyline) {
           const properties = entity.properties?.getValue?.(viewer.clock.currentTime) ?? {}
-          if (layer.category === '道路' || propertyText(properties, 'highway'))
-            styleRoad(entity, layer, entries.get(layer)?.styles?.get(entity.id.split('_')[0]!)?.road_rank)
+          if ((entries.get(layer)?.styles?.get(entity.id?.split('_')[0] ?? '')?.kind ?? displayKind({ type: 'LineString' }, properties)) === 'road')
+            styleRoad(entity, layer, entries.get(layer)?.styles?.get(entity.id?.split('_')[0] ?? '')?.road_rank)
           else entity.polyline.material = new ColorMaterialProperty(color.withAlpha(layer.opacity))
         }
         if (entity.polygon) {
@@ -1539,6 +1564,17 @@ export function createMapController(
 
   async function createGeoResource(layer: MapLayer, entry: Entry, data: unknown, current: () => boolean) {
     const styles = new Map((data as { features?: MapViewportFeature[] })?.features?.map(feature => [feature.id, feature.__display]) ?? [])
+    if (!entry.viewport && data && typeof data === 'object' && 'features' in data) {
+      const summary = { poi: 0, road: 0, point: 0, geometry: 0, empty: 0, normalized: 0 }
+      for (const feature of (data as { features: { geometry?: GeometryDocument | null; properties?: Record<string, unknown> }[] }).features) {
+        const normalized = normalizeGeometry(feature.geometry)
+        feature.geometry = normalized.geometry
+        summary.normalized += normalized.normalized
+        summary[displayKind(feature.geometry, feature.properties)]++
+      }
+      if (summary.normalized) onNotice(`已处理 ${summary.normalized} 个空几何成员，属性仍可查询。`)
+      layer.display_summary = summary
+    }
     const pending = await GeoJsonDataSource.load(data, {
       clampToGround: true,
       stroke: Color.fromCssColorString(layer.color),
@@ -1556,14 +1592,14 @@ export function createMapController(
     for (const entity of pending.entities.values) {
       const properties = entity.properties?.getValue?.(viewer.clock.currentTime) ?? {}
       if (entity.billboard) {
-        const isPoi = layer.category === 'POI'
-        const style = styles.get(entity.id.split('_')[0]!)
+        const isPoi = (styles.get(entity.id?.split('_')[0] ?? '')?.kind ?? displayKind({ type: 'Point' }, properties)) === 'poi'
+        const style = styles.get(entity.id?.split('_')[0] ?? '')
         entity.billboard.image = new ConstantProperty(
           isPoi ? poiIcon(style?.poi_category ?? poiCategory(properties)) : `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="${layer.color}" stroke="white" stroke-width="3"/></svg>`)}`,
         )
         entity.billboard.width = new ConstantProperty(isPoi ? 16 : 20)
         entity.billboard.height = new ConstantProperty(isPoi ? 16 : 20)
-        entity.billboard.verticalOrigin = new ConstantProperty(isPoi ? VerticalOrigin.CENTER : VerticalOrigin.BOTTOM)
+        entity.billboard.verticalOrigin = new ConstantProperty(VerticalOrigin.CENTER)
         entity.billboard.heightReference = new ConstantProperty(HeightReference.CLAMP_TO_TERRAIN)
         entity.billboard.disableDepthTestDistance = new ConstantProperty(0)
         const name = isPoi && (style?.name ?? poiName(properties))
@@ -1575,8 +1611,8 @@ export function createMapController(
         })
       }
       if (entity.polyline) {
-        if (layer.category === '道路' || layer.id === 'demo-roads' || propertyText(properties, 'highway'))
-          styleRoad(entity, layer, styles.get(entity.id.split('_')[0]!)?.road_rank)
+        if ((styles.get(entity.id?.split('_')[0] ?? '')?.kind ?? displayKind({ type: 'LineString' }, properties)) === 'road')
+          styleRoad(entity, layer, styles.get(entity.id?.split('_')[0] ?? '')?.road_rank)
         entity.polyline.clampToGround = new ConstantProperty(true)
         entity.polyline.classificationType = new ConstantProperty(
           ClassificationType.TERRAIN,
@@ -1656,7 +1692,7 @@ export function createMapController(
       let data: import('../layers/types').MapViewportResult | undefined
       let usedTiles = false
       let tileFailure = ''
-      if (entry.render?.status === 'succeeded' && entry.render.recipe === 'geojson-v2' && entry.render.url && typeof Worker !== 'undefined') {
+      if (entry.render?.status === 'succeeded' && entry.render.recipe === 'geojson-v4' && entry.render.url && typeof Worker !== 'undefined') {
         try {
           if (!entry.tiles) {
             const { TileViewport: Client } = await import('./tileViewport.ts')
@@ -1741,8 +1777,7 @@ export function createMapController(
         }
         if (layer.static !== false) {
           const render = layer.render ?? version.render
-          const profile = layer.category === '道路' || layer.category === '线状网络' ? 'roads' : layer.category === 'POI' ? 'poi' : 'generic'
-          entry.render = render?.profile === profile ? render : null
+          entry.render = render ?? null
         }
       }
       if (layer.type === 'geojson' && layer.asset_id && layer.asset_version && layer.object_count != null
@@ -1998,8 +2033,8 @@ export function createMapController(
           entry.resource.entities.contains(entity),
       )?.[0]
       const entry = layer ? entries.get(layer) : undefined
-      const sourceIds = entry?.sources?.get(entity.id.split('_')[0]!)
-      const groupId = entry?.tileGroups?.get(entity.id.split('_')[0]!)
+      const sourceIds = entry?.sources?.get(entity.id?.split('_')[0] ?? '')
+      const groupId = entry?.tileGroups?.get(entity.id?.split('_')[0] ?? '')
       if (layer && entry && (groupId || sourceIds && sourceIds.length > 1)) {
         const point = groundPoint(event.position)
         if (!point) { onNotice('此处没有可确定的地面位置，请重新点击道路。'); return }
@@ -2008,7 +2043,7 @@ export function createMapController(
           ...(layer.campus ? { campus: layer.campus } : {}),
           ...(groupId ? { display_group_id: groupId, render_key: entry.render!.key } : { object_ids: sourceIds }), ...point }, roadPickAbort.signal).then(object => {
           if (!alive || requestVersion !== pickVersion || !entryCurrent(layer, entry)) return
-          const representative = entity.id.split('_')[0]!
+          const representative = entity.id?.split('_')[0] ?? ''
           const known = entry.sources?.get(representative) ?? [representative]
           entry.sources ??= new Map()
           entry.sources.set(representative, [...new Set([...known, object.object_id])])
@@ -2189,6 +2224,7 @@ export function createMapController(
         for (const entity of entry.resource.entities.values) {
           if (entity.polyline) {
             const properties = entity.properties?.getValue(viewer.clock.currentTime) ?? {}
+            if (displayKind({ type: 'LineString' }, properties) !== 'road') continue
             entity.show = roadDisplayLevel(properties) <= layer.road_max_level
           }
         }

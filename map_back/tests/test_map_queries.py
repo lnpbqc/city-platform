@@ -13,7 +13,7 @@ def upload(client, features, category="POI"):
 
 
 def point(name, x=121.5, y=25, **properties):
-    return {'type': 'Feature', 'geometry': {'type': 'Point', 'coordinates': [x, y]}, 'properties': {'name': name, **properties}}
+    return {'type': 'Feature', 'geometry': {'type': 'Point', 'coordinates': [x, y]}, 'properties': {'name': name, 'amenity': 'cafe', **properties}}
 
 
 def reference(layer):
@@ -41,7 +41,7 @@ def test_viewport_selects_weight_before_budget_and_preserves_original_identity(c
     response = client.post('/api/map/viewport', json=body)
     assert response.status_code == 200, response.text
     result = response.json()
-    assert len(result['features']) == 2
+    assert len(result['features']) == 1
     feature = result['features'][0]
     assert feature['properties']['name'] == 'high'
     assert feature['properties']['custom'] == 'kept'
@@ -123,7 +123,7 @@ def test_viewport_budgets_and_weight_precedence(client, monkeypatch):
 def test_road_display_keeps_clipped_vertices_without_changing_original(client, monkeypatch):
     from app.services import map_queries
     coordinates = [[121.4 + index * 0.001, 25] for index in range(201)]
-    feature = {'type': 'Feature', 'geometry': {'type': 'LineString', 'coordinates': coordinates}, 'properties': {}}
+    feature = {'type': 'Feature', 'geometry': {'type': 'LineString', 'coordinates': coordinates}, 'properties': {'highway': 'residential'}}
     layer = upload(client, [feature], category='道路')
     body = {**reference(layer), 'bbox': [121.45, 24.9, 121.55, 25.1], 'width': 640, 'height': 480,
             'meters_per_pixel': .5, 'road_max_level': 4}
@@ -153,7 +153,7 @@ def test_nearby_cross_layer_limit_antimeridian_and_validation(client):
     assert client.post('/api/map/nearby', json=body).status_code == 422
 
 
-def test_nearby_reports_external_unavailable_and_rejects_other_categories(client):
+def test_nearby_reports_external_unavailable_and_accepts_other_categories(client):
     external = client.post('/api/assets/register', json={'name': 'external', 'type': 'geojson', 'location': 'https://example.invalid/poi.json'}).json()
     layer = client.post('/api/layers', json={'name': 'external', 'type': 'geojson', 'category': 'POI', 'url': external['entry_url']}).json()
     body = {'layers': [reference(layer)], 'longitude': 121.5, 'latitude': 25}
@@ -162,7 +162,7 @@ def test_nearby_reports_external_unavailable_and_rejects_other_categories(client
     assert result.json() == {'items': [], 'unavailable_layers': [layer['id']]}
     other = upload(client, [point('not-poi')], category='水体')
     body['layers'] = [reference(other)]
-    assert client.post('/api/map/nearby', json=body).status_code == 422
+    assert client.post('/api/map/nearby', json=body).status_code == 200
 
 
 def test_viewport_counts_real_intersections_before_feature_budget(client, monkeypatch):

@@ -1,3 +1,4 @@
+import type { DisplayKind, DisplaySummary } from '../map/displayRules'
 export interface RenderDescriptor {
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   key?: string
@@ -33,6 +34,7 @@ export function sameTilesPlacement(left: TilesPlacement, right: TilesPlacement) 
 }
 
 export interface LayerRecord extends TilesPlacement {
+  display_summary?: DisplaySummary | null
   id: string
   name: string
   category: string
@@ -140,6 +142,7 @@ export interface AssetRegisterInput {
   coordinate_description?: string
 }
 export interface AssetVersionRecord {
+  display_summary?: DisplaySummary | null
   render?: RenderDescriptor | null
   tiles_calibrated?: boolean
   revision?: number
@@ -209,13 +212,14 @@ export interface MapViewportFeature {
   geometry: GeometryDocument
   properties: Record<string, unknown>
   __object: { object_id: string; feature_index: number; asset: { asset_id: string; version: string }; weight: number; source_object_ids?: string[] }
-  __display?: { road_class?: string; road_rank?: number; poi_category?: string; priority?: number; name?: string }
+  __display?: { kind?: DisplayKind; road_class?: string; road_rank?: number; poi_category?: string; priority?: number; name?: string }
 }
 export interface MapViewportResult {
   type: 'FeatureCollection'
   features: MapViewportFeature[]
   truncated: boolean
 }
+export type NearbyPointKind = 'poi' | 'point'
 export interface NearbyPoi extends ObjectRecord { distance_m: number; layer_id: string }
 
 export interface Selection {
@@ -236,6 +240,7 @@ export interface GeometryDocument {
   geometries?: GeometryDocument[] | null
 }
 export interface ObjectRecord {
+  display_kind?: DisplayKind
   object_id: string
   asset: { asset_id: string; version: string }
   layer_id: string | null

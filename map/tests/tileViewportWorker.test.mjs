@@ -12,7 +12,7 @@ mock.module('pmtiles', { namedExports: {
 mock.module('pbf', { namedExports: { PbfReader: class {} } })
 mock.module('@mapbox/vector-tile', { namedExports: { VectorTile: class {
   layers = { data: { length: features.length, feature: index => ({
-    properties: { object_id: 'original', feature_index: 0, road_rank: 0 },
+    properties: { object_id: 'original', feature_index: 0, road_rank: 0, ...features[index]?.properties },
     toGeoJSON: () => structuredClone(features[index]),
   }) } }
 } } })
@@ -62,4 +62,29 @@ test('pure polygon layers retain the existing budget coarsening path', async t =
   assert.equal(response.error, undefined)
   assert.equal(response.data.truncated, true)
   assert.ok(requested.length > 0)
+})
+
+test('POI and multipoint members share a stable weighted density grid', async t => {
+  const properties = (id, weight) => ({ object_id: id, feature_index: weight, road_rank: undefined, display_kind: 'poi', background_eligible: true, max_scale: -1, weight })
+  const response = await load(t, { profile: 'auto', contains_roads: false },
+    { bbox: [113.001, 23.001, 113.002, 23.002], meters_per_pixel: 10 }, [
+      { type: 'Feature', properties: properties('multi', 5), geometry: { type: 'MultiPoint', coordinates: [[113.0011,23.0011], [113.0012,23.0012]] } },
+      { type: 'Feature', properties: properties('point', 1), geometry: { type: 'Point', coordinates: [113.0011,23.0011] } },
+    ])
+  assert.equal(response.error, undefined)
+  assert.equal(response.data.features.length, 1)
+  assert.equal(response.data.features[0].id, 'multi')
+  assert.equal(response.data.features[0].geometry.coordinates.length, 1)
+})
+
+test('hidden ordinary points do not consume tile vertex, feature or density budgets', async t => {
+  const point = (id, kind) => ({ type: 'Feature', properties: { object_id: id, display_kind: kind, road_rank: undefined,
+    weight: kind === 'point' ? 1000 : 0, background_eligible: true, max_scale: -1 },
+    geometry: { type: 'Point', coordinates: [113.0011,23.0011] } })
+  const response = await load(t, { profile: 'auto', contains_roads: false },
+    { bbox: [113.001,23.001,113.002,23.002], meters_per_pixel: 10 }, [
+      ...Array.from({ length: 2001 }, (_, index) => point(String(index), 'point')), point('place', 'poi'),
+    ])
+  assert.equal(response.error, undefined)
+  assert.deepEqual(response.data.features.map(item => item.id), ['place'])
 })

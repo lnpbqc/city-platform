@@ -17,7 +17,7 @@ def rewrite(session: Session, layer_id: str, change: PoiChange, target: Path):
     if (layer.asset_id, layer.asset_version) != (change.asset_id, change.version):
         raise ApiProblem(409, 'POI_SNAPSHOT_CONFLICT', 'POI 图层已更新，请重新加载后编辑')
     asset = session.get(Asset, change.asset_id)
-    if layer.category != 'POI' or layer.type != 'geojson' or not asset or asset.source_kind != 'upload' or asset.protected or asset.status != 'active':
+    if layer.type != 'geojson' or not asset or asset.source_kind != 'upload' or asset.protected or asset.status != 'active':
         raise HTTPException(422, '只能编辑本地上传的 POI 图层')
     index = None
     original_geometry = None
@@ -25,6 +25,8 @@ def rewrite(session: Session, layer_id: str, change: PoiChange, target: Path):
         item = session.get(SpatialObject, change.object_id)
         if item is None or (item.asset_id, item.asset_version) != (change.asset_id, change.version):
             raise HTTPException(422, '原点位已不可用，请重新选择')
+        if (item.geometry or {}).get('type') != 'Point':
+            raise HTTPException(422, '只能编辑单点要素')
         index = item.feature_index
         original_geometry = item.geometry
     if change.operation != 'delete':

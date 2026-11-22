@@ -1,3 +1,4 @@
+import { hasPois, pointWeight } from './displayRules.ts'
 import type { GeometryDocument, MapLayer } from '../layers/types'
 import { Utensils, ShoppingBag, HeartPulse, GraduationCap, TrainFront, BedDouble, Landmark, Building2, MapPin, type LucideIcon, type LucideIconData } from '@lucide/vue'
 import type { VNode } from 'vue'
@@ -40,6 +41,23 @@ export function poiCategory(properties: Record<string, unknown>) {
 export function poiName(properties: Record<string, unknown>) {
   const name = propertyText(properties, 'name:zh', '名称', '名稱', 'name').trim()
   return /^(?:未命名(?:\s*POI)?|其他|餐馆|餐厅|商店|学校|医院|停车场|图书馆|酒店|便利店|卫生间|restaurant|cafe|shop|school|hospital|parking|library|hotel|toilets|atm|\d+)$/i.test(name) ? '' : name
+}
+
+export function pointStyle(properties: Record<string, unknown>, kind: string, mpp: number) {
+  if (kind !== 'poi') return { eligible: true, priority: 0, name: '', category: '其他', weight: pointWeight(properties) }
+  const tags = ['bus_stop', 'platform', 'elevator', 'rest_area', 'services'].includes(String(properties.highway))
+    && !['amenity', 'shop', 'tourism', 'railway', 'aeroway', 'leisure', 'historic'].some(key => properties[key])
+    ? { ...properties, category: '交通' } : properties
+  const category = poiCategory(tags)
+  const raw = poiRawCategory(tags)
+  const [priority, scale] = ({ 餐饮: [40, 5], 住宿: [50, 5], 医疗: [85, 20], 教育: [80, 20],
+    交通: [60, 5], 购物: [45, 5], 文旅: [75, 20], 公共服务: [65, 20], 其他: [10, 1] } as Record<string, number[]>)[category]!
+  let maximum = scale!, rank = priority!
+  if (category === '交通' && (tags.railway === 'station' || tags.aeroway === 'aerodrome' || /^(airport|aerodrome|火车站|机场)$/.test(raw))) { maximum = Infinity; rank = 100 }
+  if (category === '文旅' && /attraction|museum|景点|景點/.test(raw)) { maximum = Infinity; rank = 95 }
+  if (category === '公共服务' && /toilets|drinking_water|waste|recycling/.test(raw)) { maximum = 1; rank = 15 }
+  const name = poiName(tags)
+  return { eligible: !!name && mpp <= maximum, priority: rank, name, category, weight: pointWeight(tags) }
 }
 const iconStyles: Record<string, [LucideIcon, string]> = {
   餐饮: [Utensils, '#b66c35'], 购物: [ShoppingBag, '#a45d88'], 医疗: [HeartPulse, '#bd5260'],
@@ -95,7 +113,7 @@ export function roadWidth(level: string) {
   return 4
 }
 
-export const editablePoi = (layer: MapLayer) => layer.category === 'POI' && layer.type === 'geojson' &&
+export const editablePoi = (layer: MapLayer) => (hasPois(layer) || layer.display_summary && Object.entries(layer.display_summary).every(([key, value]) => key === 'normalized' || value === 0)) && layer.type === 'geojson' &&
   !layer.builtin && layer.asset_source_kind !== 'external' &&
   (layer.url.startsWith('/data-files/') || layer.url.startsWith('/api/assets/')) && !!layer.asset_id && !!layer.asset_version
 

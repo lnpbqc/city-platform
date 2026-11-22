@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { hasPois, objectDisplayKind } from "../map/displayRules"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Search } from '@lucide/vue'
 import MapCanvas from '../components/map/MapCanvas.vue'
@@ -19,7 +20,7 @@ import TilesCalibrationPanel from '../components/map/TilesCalibrationPanel.vue'
 import PoiDetails from '../components/map/PoiDetails.vue'
 import NearbyPoiPanel from '../components/map/NearbyPoiPanel.vue'
 import { calibrateTiles, getNearbyPois } from '../api/api'
-import type { NearbyPoi } from '../layers/types'
+import type { NearbyPoi, NearbyPointKind } from '../layers/types'
 import MapLegend from '../components/map/MapLegend.vue'
 import MapStatus from '../components/map/MapStatus.vue'
 import TimeAxis from '../components/common/TimeAxis.vue'
@@ -92,6 +93,7 @@ const filter = ref<'all' | 'mine'>('all')
 const selection = ref<Selection | null>(null)
 const objectsOpen = ref(false)
 const nearbyOpen = ref(false)
+const nearbyKinds = ref<NearbyPointKind[]>(['poi'])
 const nearbyItems = ref<NearbyPoi[]>([])
 const nearbyLoading = ref(false)
 const nearbyError = ref('')
@@ -273,9 +275,11 @@ watch(() => props.layers.map(layer => [layer.asset_id, layer.tiles_revision]), (
     && (layer.tiles_revision ?? 0) < published.revision)) refreshingCalibration.value = null
 })
 const poiLayers = computed(() => viewLayers.value.filter(editablePoi))
-const inspectedPoiLayer = computed(() => queryLayers.value.find(layer => layer.id === inspectedSelection.value?.layerId && layer.category === 'POI'))
+const inspectedPoiLayer = computed(() => queryLayers.value.find(layer => layer.id === inspectedSelection.value?.layerId && objectDisplayKind(inspectedSelection.value?.object) === 'poi'))
 const inspectedPoiDistance = computed(() => nearbyItems.value.find(item => item.object_id === inspectedSelection.value?.objectId)?.distance_m)
-const nearbyScope = computed(() => JSON.stringify(viewLayers.value.filter(layer => layer.category === 'POI' && layer.attached && layer.visible)
+const nearbyLayers = computed(() => viewLayers.value.filter(layer => layer.attached && layer.visible
+  && (hasPois(layer) || (layer.display_summary?.point ?? 0) > 0)))
+const nearbyScope = computed(() => JSON.stringify(nearbyLayers.value
   .map(layer => [layer.id, layer.asset_id, layer.asset_version, layer.campus]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))))
 function closeNearby() {
   nearbyVersion++
@@ -287,8 +291,8 @@ function closeNearby() {
 }
 async function queryNearby(point: MapPoint) {
   if (!props.active || poiDraft.value || drawing.value) return
-  const layers = viewLayers.value.filter(layer => layer.attached && layer.visible && layer.category === 'POI')
-  if (!layers.length) { closeNearby(); return }
+  if (!nearbyLayers.value.length) { closeNearby(); return }
+  const layers = nearbyLayers.value.filter(layer => nearbyKinds.value.some(kind => (layer.display_summary?.[kind] ?? 0) > 0))
   closeNearby()
   clearObjectSelection()
   nearbyPoint.value = point
@@ -297,17 +301,18 @@ async function queryNearby(point: MapPoint) {
   nearbyLoading.value = true
   nearbyError.value = ''
   nearbyUnavailable.value = layers.filter(layer => !layer.asset_id || !layer.asset_version).map(layer => layer.id)
+  if (!nearbyKinds.value.length || !layers.length) { nearbyLoading.value = false; return }
   nearbyAbort = new AbortController()
   const version = nearbyVersion
   try {
-    const result = await getNearbyPois({ longitude: point.longitude, latitude: point.latitude, radius_m: 1000, limit: 20,
+    const result = await getNearbyPois({ longitude: point.longitude, latitude: point.latitude, radius_m: 1000, limit: 20, display_kinds: [...nearbyKinds.value],
       layers: layers.filter(layer => layer.asset_id && layer.asset_version).map(layer => ({ layer_id: layer.id,
         asset_id: layer.asset_id!, version: layer.asset_version!, ...(layer.campus ? { campus: layer.campus } : {}) })) }, nearbyAbort.signal)
     if (version !== nearbyVersion) return
     nearbyItems.value = result.items
     nearbyUnavailable.value = [...new Set([...nearbyUnavailable.value, ...result.unavailable_layers])]
   } catch (cause) {
-    if (version === nearbyVersion) nearbyError.value = cause instanceof Error ? cause.message : '附近 POI 查询失败'
+    if (version === nearbyVersion) nearbyError.value = cause instanceof Error ? cause.message : '附近点查询失败'
   } finally { if (version === nearbyVersion) nearbyLoading.value = false }
 }
 async function selectNearby(item: NearbyPoi) {
@@ -318,11 +323,12 @@ async function selectNearby(item: NearbyPoi) {
     await controller?.focusObject(item.layer_id!, objectDetail.value)
 }
 watch(nearbyScope, () => { if (nearbyOpen.value) { closeNearby(); clearObjectSelection(); objectsOpen.value = false } })
+watch(nearbyKinds, () => { if (nearbyOpen.value && nearbyPoint.value) void queryNearby(nearbyPoint.value) }, { deep: true, flush: 'sync' })
 const poiSelectionLayer = computed(() => {
   const selection = inspectedSelection.value
   const object = selection?.object
   if (!poiAllowed.value || object?.geometry?.type !== 'Point' || object.feature_index == null) return
-  return poiLayers.value.find(layer => layer.id === selection?.layerId &&
+  return selection?.object?.geometry?.type !== 'Point' ? undefined : poiLayers.value.find(layer => layer.id === selection?.layerId &&
     layer.asset_id === object.asset.asset_id && layer.asset_version === object.asset.version)
 })
 const poiDraft = ref<{ layer?: MapLayer; object?: ObjectRecord; coordinates?: number[] } | null>(null)
@@ -467,7 +473,7 @@ watch([objectsOpen, activeLayerId, selectedId, areaIds, () => selection.value?.r
   controller?.highlightObjects(activeLayerId.value || null, ids, selectedId.value || undefined)
 })
 watch([objectDetail, objectsOpen, () => props.active, () => inspectedPoiLayer.value?.visible], () => {
-  controller?.showSelectedPoi?.(objectsOpen.value && props.active && inspectedPoiLayer.value ? inspectedPoiLayer.value.id : null,
+  controller?.showSelectedPoi?.(objectsOpen.value && props.active ? inspectedSelection.value?.layerId ?? null : null,
     objectsOpen.value && props.active ? objectDetail.value : null)
 })
 function getController() {
@@ -785,8 +791,9 @@ defineExpose({ captureView, home, clearScene, restoreWorkspace, captureWorkspace
       :edit-poi="!!poiSelectionLayer" @close="closeObjects" @back="clearObjectSelection" @edit-poi="startPoi(true)" /></Transition>
     <Transition name="floating-panel"><NearbyPoiPanel v-if="objectsOpen && nearbyOpen && !inspectedSelection && !poiDraft"
       :items="nearbyItems" :layers="viewLayers" :loading="nearbyLoading" :error="nearbyError" :unavailable="nearbyUnavailable"
+      v-model:kinds="nearbyKinds"
       @select="selectNearby" @close="closeObjects" @retry="nearbyPoint && queryNearby(nearbyPoint)" /></Transition>
-    <Transition name="floating-panel"><ObjectPanel v-if="objectsOpen" v-show="!inspectedPoiLayer && !nearbyOpen"
+    <Transition name="floating-panel"><ObjectPanel v-if="objectsOpen" v-show="!inspectedPoiLayer && (!nearbyOpen || !!inspectedSelection)"
       :class="{ 'temporal-objects': dynamicLayers.length }"
       :layers="queryLayers" :layer-id="activeLayerId" :items="objectItems" :total="objectTotal" :page="objectPage" :page-size="objectPageSize"
       :loading="objectsLoading" :error="objectsError" v-model:q="objectQuery" v-model:type="objectType"

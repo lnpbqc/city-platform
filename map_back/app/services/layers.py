@@ -120,8 +120,6 @@ async def publish_layer_upload(
             await asyncio.sleep(0.1)
     monitor = asyncio.create_task(watch_disconnect())
     try:
-        if category.strip() == "POI" and type != "geojson":
-            raise HTTPException(422, "POI 图层需要 GeoJSON 点位文件")
         suffix = Path(file.filename or "").suffix.lower()
         if (type == "geojson" and suffix not in (".json", ".geojson")) or (type == "3dtiles" and suffix != ".zip"):
             raise HTTPException(422, "GeoJSON 请上传 .geojson/.json，3D Tiles 请上传 .zip")
@@ -151,7 +149,7 @@ def _publish_received(identity, temporary, published, target, filename, name, ty
         content = temporary / "content"
         started = perf_counter()
         if type == "geojson":
-            validate_geojson(target, point_only=category.strip() == "POI")
+            validate_geojson(target)
         else:
             target = extract_tiles(target, content, cancel=cancel)
         logger.info("upload asset_id=%s stage=validate_or_extract duration_ms=%.2f", identity, (perf_counter() - started) * 1000)
@@ -186,10 +184,10 @@ def _publish_asset(session, body, identity, content, published, filename, type, 
             if (layer.asset_id, layer.asset_version) != (expected_asset, expected_version):
                 raise ApiProblem(409, "POI_SNAPSHOT_CONFLICT", "POI 图层已更新，请重新加载后编辑")
             previous = session.get(Asset, expected_asset)
-            if (layer.category != "POI" or layer.type != "geojson" or not previous
+            if (layer.type != "geojson" or not previous
                     or previous.source_kind != "upload" or previous.protected or previous.status != "active"):
                 raise HTTPException(422, "只能编辑本地上传的 POI 图层")
-            body.name, body.source = layer.name, layer.source
+            body.name, body.source, body.category = layer.name, layer.source, layer.category
             coordinate_description = previous.coordinate_description
         if session.get(Asset, identity) is not None or published.exists() or published.is_symlink():
             raise ApiProblem(409, "ASSET_PUBLISH_CONFLICT", "上传目录已被占用，请重新上传")

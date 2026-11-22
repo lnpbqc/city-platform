@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, ForeignKeyConstraint, Integer, JSON, String, false, true
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, object_session
 
 from app.database import Base
 from .assets import Asset
@@ -34,6 +34,13 @@ class Layer(Base):
     @property
     def asset_source_kind(self):
         return self.asset.source_kind if self.asset else None
+
+    @property
+    def display_summary(self):
+        from app.models.spatial import ObjectIndex
+        session = object_session(self)
+        state = session.get(ObjectIndex, (self.asset_id, self.asset_version)) if session and self.asset_id else None
+        return state.display_summary if state else None
 
 
 class BuiltinLayerState(Base):

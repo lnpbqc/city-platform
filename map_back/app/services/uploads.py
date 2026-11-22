@@ -1,5 +1,4 @@
 import json
-import math
 import shutil
 import stat
 from pathlib import Path, PurePosixPath
@@ -42,53 +41,26 @@ def read_json(path: Path):
 
 
 def _validate_geojson(path: Path, *, point_only: bool = False, cancel=None):
+    from app.services.display_rules import normalize_geometry
     from app.services.geojson_stream import features
-    def coordinates(value, depth):
-        if depth == 0:
-            if not isinstance(value, list) or len(value) not in (2, 3):
-                invalid("坐标必须包含经度、纬度和可选高度")
-            if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in value):
-                invalid("坐标必须为有限数字")
-            if not (-180 <= value[0] <= 180 and -90 <= value[1] <= 90):
-                invalid("坐标超出 WGS84 经纬度范围")
-        else:
-            if not isinstance(value, list) or not value:
-                invalid("几何坐标不能为空")
-            for child in value:
-                coordinates(child, depth - 1)
-
-    def line(value, ring=False):
-        if len(value) < (4 if ring else 2) or (ring and value[0] != value[-1]):
-            invalid("线至少需要两个位置；面环至少四个位置且首尾闭合")
-
-    depths = {"Point": 0, "MultiPoint": 1, "LineString": 1, "MultiLineString": 2, "Polygon": 2, "MultiPolygon": 3}
-    for feature in features(path, cancel):
-        if not isinstance(feature, dict) or feature.get("type") != "Feature":
-            invalid("features 内必须是 Feature")
-        if feature.get("properties") is not None and not isinstance(feature["properties"], dict):
-            invalid("Feature properties 必须为对象或 null")
-        geometry = feature.get("geometry")
-        if point_only and (not isinstance(geometry, dict) or geometry.get("type") != "Point"):
-            invalid("POI 图层只接受 WGS84 Point 要素")
-        if geometry is None:
-            continue
-        if not isinstance(geometry, dict) or geometry.get("type") not in depths:
-            invalid("仅支持点、线、面及对应多部件几何")
-        kind, value = geometry["type"], geometry.get("coordinates")
-        coordinates(value, depths[kind])
-        if kind == "LineString":
-            line(value)
-        elif kind == "MultiLineString":
-            for part in value:
-                line(part)
-        elif kind in ("Polygon", "MultiPolygon"):
-            for polygon in ([value] if kind == "Polygon" else value):
-                for ring in polygon:
-                    line(ring, True)
+    depths = {"Point", "MultiPoint", "LineString", "MultiLineString", "Polygon", "MultiPolygon"}
+    for index, feature in enumerate(features(path, cancel)):
+        properties = feature.get("properties") if isinstance(feature, dict) else None
+        identity = feature.get("id", properties.get("@id", "") if isinstance(properties, dict) else "") if isinstance(feature, dict) else ""
         try:
-            parse_geometry(geometry)
-        except ValueError as error:
-            invalid(str(error))
+            if not isinstance(feature, dict) or feature.get("type") != "Feature":
+                raise ValueError("features 内必须是 Feature")
+            if feature.get("properties") is not None and not isinstance(feature["properties"], dict):
+                raise ValueError("Feature properties 必须为对象或 null")
+            geometry, _ = normalize_geometry(feature.get("geometry"))
+            if point_only and (not geometry or geometry.get("type") != "Point"):
+                raise ValueError("地点编辑只接受 WGS84 Point 要素")
+            if geometry is not None:
+                if geometry.get("type") not in depths:
+                    raise ValueError("仅支持点、线、面及对应多部件几何")
+                parse_geometry(geometry)
+        except (ValueError, TypeError, OverflowError) as error:
+            invalid(f"要素 #{index + 1}（索引 {index}，ID {identity or '未提供'}）：{error}")
 
 
 def validate_geojson(path: Path, *, point_only: bool = False, cancel=None):

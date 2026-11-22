@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayKind } from "../../map/displayRules"
 import { computed } from 'vue'
 import { X, Info } from '@lucide/vue'
 import UiTooltip from '../common/UiTooltip.vue'
@@ -16,8 +17,9 @@ const modelTitle = computed(() => propertyText(modelProperties.value, ...modelNa
 const modelFields = computed(() => Object.entries(modelProperties.value).filter(([key, value]) =>
   !modelNameKeys.includes(key) || typeof value !== 'string' || value.trim() !== modelTitle.value))
 const properties = computed(() => object.value?.properties && Object.keys(object.value.properties).length ? object.value.properties : props.selection?.properties ?? {})
-const isPoi = computed(() => props.category === 'POI')
-const isRoad = computed(() => !isPoi.value && (props.category === '道路' || object.value?.type === 'road' || !!propertyText(properties.value, 'highway')))
+const kind = computed(() => object.value?.display_kind ?? displayKind(object.value?.geometry, properties.value))
+const isPoi = computed(() => kind.value === 'poi')
+const isRoad = computed(() => kind.value === 'road')
 const featureSource = computed(() => propertyText(properties.value, 'source', '来源', '資料來源', '数据来源') ||
   (object.value?.semantic_source === 'manual' ? '人工' : props.source) ||
   (object.value && sourceLabels[object.value.semantic_source]))

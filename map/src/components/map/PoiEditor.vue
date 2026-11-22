@@ -45,7 +45,7 @@ async function save(remove = false) {
       type: 'Feature',
       geometry: { type: 'Point', coordinates: props.coordinates ?? props.object?.geometry?.coordinates ?? coordinates },
       properties: { ...(props.object?.properties ?? { semantic_source: 'manual' }),
-        name: name.value.trim(), category: category.value.trim(), address: address.value.trim() },
+        object_type: 'poi', name: name.value.trim(), category: category.value.trim(), address: address.value.trim() },
     }
     if (layer) emit('saved', await savePoiFeature(layer.id, {
       asset_id: layer.asset_id!, version: layer.asset_version!,

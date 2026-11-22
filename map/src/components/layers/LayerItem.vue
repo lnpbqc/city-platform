@@ -135,7 +135,7 @@ function changeOpacity(event: Event) {
           @input="changeOpacity"
         /><output>{{ Math.round(layer.opacity * 100) }}%</output>
       </div>
-      <label v-if="layer.category === '道路' || layer.category === '线状网络' || layer.id === 'demo-roads'" class="road-level-control">
+      <label v-if="(layer.display_summary?.road ?? 0) > 0" class="road-level-control">
         道路显示到
         <select :value="layer.road_max_level ?? 2" :aria-label="`道路显示到 ${layer.name}`" @change="emit('roadMaxLevel', Number(($event.target as HTMLSelectElement).value))">
           <option :value="1">第 1 级 · 高速/快速路/主干路</option>
@@ -152,9 +152,15 @@ function changeOpacity(event: Event) {
       <span v-if="calibrationHint" :id="`calibration-hint-${layer.id}`" class="calibration-hint">{{ calibrationHint }}</span>
     </div>
       <dl class="layer-metadata">
+        <template v-if="layer.type === 'geojson' && layer.display_summary">
+          <dt>识别</dt><dd>地点 {{ layer.display_summary.poi }} · 道路 {{ layer.display_summary.road }} · 普通点 {{ layer.display_summary.point }} · 几何 {{ layer.display_summary.geometry }}</dd>
+        </template>
         <dt>数据</dt><dd>{{ layer.id === 'basemap' ? '影像服务 · 地球底图' : `${layer.type === '3dtiles' ? '3D Tiles' : 'GeoJSON'} · ${layer.builtin ? layer.id === 'campus-buildings' ? '公开轮廓' : '合成演示' : '已登记'}` }}</dd>
         <template v-if="layer.id !== 'basemap'"><dt>绘制</dt><dd>{{ layer.orderable ? `叠加序 ${(layer.order ?? 0) + 1}` : '按深度绘制' }}</dd></template>
       </dl>
+      <p v-if="layer.type === 'geojson' && layer.display_summary && (layer.display_summary.empty || layer.display_summary.normalized)" class="layer-source" role="status">
+        {{ layer.display_summary.empty }} 个空几何保留属性，{{ layer.display_summary.normalized }} 个空成员已规范化。空几何不参与地图显示和空间查询。
+      </p>
       <p v-if="layer.source" class="layer-source" :title="layer.source">
         来源 · {{ layer.source }}
       </p>

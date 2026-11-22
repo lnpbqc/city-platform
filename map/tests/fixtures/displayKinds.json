@@ -1,0 +1,18 @@
+[
+  {"geometry":{"type":"Point","coordinates":[121,24]},"properties":{},"kind":"point"},
+  {"geometry":{"type":"Point","coordinates":[121,24]},"properties":{"highway":"traffic_signals"},"kind":"point"},
+  {"geometry":{"type":"Point","coordinates":[121,24]},"properties":{"highway":"crossing"},"kind":"point"},
+  {"geometry":{"type":"Point","coordinates":[121,24]},"properties":{"highway":"bus_stop","name":"市政府"},"kind":"poi"},
+  {"geometry":{"type":"Point","coordinates":[121,24]},"properties":{"amenity":"cafe"},"kind":"poi"},
+  {"geometry":{"type":"MultiPoint","coordinates":[[121,24]]},"properties":{"shop":"convenience"},"kind":"poi"},
+  {"geometry":{"type":"Point","coordinates":[121,24]},"properties":{"object_type":"poi","category":"自定义地点"},"kind":"poi"},
+  {"geometry":{"type":"Point","coordinates":[121,24]},"properties":{"category":"motel"},"kind":"poi"},
+  {"geometry":{"type":"Point","coordinates":[121,24]},"properties":{"category":"doctors"},"kind":"poi"},
+  {"geometry":{"type":"Point","coordinates":[121,24]},"properties":{"类别":"monument"},"kind":"poi"},
+  {"geometry":{"type":"LineString","coordinates":[[121,24],[122,24]]},"properties":{"highway":"primary"},"kind":"road"},
+  {"geometry":{"type":"MultiLineString","coordinates":[[[121,24],[122,24]]]},"properties":{"fclass":"residential"},"kind":"road"},
+  {"geometry":{"type":"LineString","coordinates":[[121,24],[122,24]]},"properties":{"object_type":"road"},"kind":"road"},
+  {"geometry":{"type":"LineString","coordinates":[[121,24],[122,24]]},"properties":{"category":"道路"},"kind":"geometry"},
+  {"geometry":{"type":"Point","coordinates":[121,24]},"properties":{"category":"道路"},"kind":"point"},
+  {"geometry":null,"properties":{"amenity":"cafe"},"kind":"empty"}
+]

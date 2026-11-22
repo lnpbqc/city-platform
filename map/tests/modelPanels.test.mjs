@@ -90,7 +90,7 @@ test('layer details expand independently and preserve action event payloads', as
   })
   const root = node('root'), events = []
   const firstProps = {
-    layer: { ...layer, category: '道路', orderable: true, tiles_calibration_allowed: true },
+    layer: { ...layer, category: '市政设施', display_summary: { road: 1 }, orderable: true, tiles_calibration_allowed: true },
     allowCalibration: true, canMoveUp: true, canMoveDown: true,
     onToggle: () => events.push(['toggle']), onLocate: () => events.push(['locate']),
     onRemove: () => events.push(['remove']), onMove: value => events.push(['move', value]),

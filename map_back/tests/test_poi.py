@@ -13,12 +13,13 @@ def data_file(*features):
     return ("poi.geojson", json.dumps({"type": "FeatureCollection", "features": features}), "application/geo+json")
 
 
-def test_poi_import_rejects_non_point_features(client):
+def test_category_does_not_restrict_imported_geometry(client):
     feature = point("道路", [121.5, 25.0])
     feature["geometry"] = {"type": "LineString", "coordinates": [[121.5, 25.0], [121.6, 25.0]]}
     result = client.post("/api/layers/upload", data={"name": "POI", "category": "POI", "type": "geojson"},
                          files={"file": data_file(feature)})
-    assert result.status_code == 422
+    assert result.status_code == 201
+    assert result.json()['display_summary']['geometry'] == 1
 
 
 @pytest.mark.parametrize(('field', 'malformed'), [('geometry', [1]), ('properties', ['name'])])

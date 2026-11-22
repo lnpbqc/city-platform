@@ -14,6 +14,7 @@ class LegendItem(BaseModel):
 
 
 class LayerCatalogOutput(BaseModel):
+    display_summary: dict[str, int] | None = None
     render: dict | None = None
     id: str
     name: str
@@ -63,6 +64,7 @@ class LayerInput(BaseModel):
 
 
 class LayerOutput(LayerInput):
+    display_summary: dict[str, int] | None = None
     model_config = ConfigDict(from_attributes=True)
     id: str
     created_at: datetime

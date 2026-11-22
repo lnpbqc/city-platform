@@ -107,12 +107,11 @@ def catalog_rows(session: Session, campus: Campus):
                        **(state.tiles_placements or {}).get(campus, {})})
     from app.services.assets import can_calibrate
 
-    aliases = {"三维建筑": "建筑", "三维模型": "建筑", "线状网络": "道路"}
     for layer in session.scalars(select(Layer)):
         model = (session.get(AssetVersion, (layer.asset_id, layer.asset_version))
                  if layer.type == "3dtiles" and layer.asset_id and layer.asset_version else None)
         result.append({"id": layer.id, "name": layer.name,
-                       "category": aliases.get(layer.category, layer.category),
+                       "category": layer.category,
                        "type": layer.type, "asset": {"asset_id": layer.asset_id, "version": layer.asset_version} if layer.asset_id else None,
                        "url": layer.url, "builtin": False, "campus": None, "source": layer.source,
                        "static": True, "orderable": layer.orderable, "object_count": counts.get((layer.asset_id, layer.asset_version)), "unit": None, "legend": [],
@@ -130,6 +129,8 @@ def catalog_rows(session: Session, campus: Campus):
     temporal = catalog_timeseries(session)
     for row in result:
         if row["asset"]:
+            from app.services.object_index import ensure_display_summary
+            row["display_summary"] = ensure_display_summary(session, row["asset"]["asset_id"], row["asset"]["version"])
             row.update(temporal.get((row["asset"]["asset_id"], row["asset"]["version"]), {}))
             row["render"] = describe(session, row["asset"]["asset_id"], row["asset"]["version"], row["category"]) if row["static"] else None
     return sorted(result, key=lambda row: (row["order"], row["id"]))
@@ -137,8 +138,9 @@ def catalog_rows(session: Session, campus: Campus):
 
 def list_catalog(session: Session, campus: Campus):
     ensure_catalog(session)
+    rows = catalog_rows(session, campus)
     session.commit()
-    return catalog_rows(session, campus)
+    return rows
 
 
 def update_catalog_state(layer_id: str, body: LayerCatalogStateInput, session: Session, campus: Campus):

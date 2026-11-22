@@ -35,6 +35,7 @@ class TilesCalibrationInput(BaseModel):
 
 
 class AssetVersionOutput(AssetVersionRef):
+    display_summary: dict[str, int] | None = None
     render: dict | None = None
     name: str
     type: Literal["geojson", "3dtiles", "network", "unknown"]
@@ -85,6 +86,7 @@ class AssetFile(BaseModel):
 
 
 class AssetOutput(BaseModel):
+    display_summary: dict[str, int] | None = None
     render: dict | None = None
     id: str
     original_name: str | None

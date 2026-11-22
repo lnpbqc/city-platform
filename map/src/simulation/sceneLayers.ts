@@ -29,6 +29,7 @@ export async function prepareSceneLayers(states: SceneLayerState[], catalog: Map
       tiles_calibrated: asset?.tiles_calibrated, tiles_revision: asset?.revision, tiles_terrain_anchor: asset?.tiles_terrain_anchor,
       map_attached: state.map_attached, map_visible: state.map_visible, map_opacity: state.map_opacity, road_max_level: state.road_max_level ?? 2,
       ...(asset?.type === '3dtiles' ? sceneTilesPlacement(state) : {}) }, asset?.source_kind === 'default' || !asset)
+    layer.display_summary = asset?.display_summary ?? metadata?.display_summary
     layer.render = asset?.render
     layer.order = state.order
     if (!asset) layer.object_count = 0

@@ -65,4 +65,6 @@ def get_version(asset_id: str, version: str, session: Session):
     record = session.get(AssetVersion, (asset_id, version))
     if record is None:
         raise ApiProblem(404, "ASSET_VERSION_NOT_FOUND", "资产版本不存在")
+    index_asset(session, asset, record)
+    session.commit()
     return version_record(asset, record)

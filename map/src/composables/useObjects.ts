@@ -135,7 +135,8 @@ export function useObjects(getLayers: () => MapLayer[], getTime: () => TemporalC
     detailAbort = new AbortController()
     detailLoading.value = true
     try {
-      const result = layer?.category === 'POI' ? await getMapObject(id, detailAbort.signal) : await getObject(id, detailAbort.signal, layer?.static === false ? getTime() : null)
+      const pointOnly = layer?.display_summary && layer.display_summary.geometry === 0 && layer.display_summary.road === 0
+      const result = pointOnly && layer.static !== false ? await getMapObject(id, detailAbort.signal) : await getObject(id, detailAbort.signal, layer?.static === false ? getTime() : null)
       if (!alive || version !== detailVersion) return
       if (layer?.asset_id && result.asset.asset_id !== layer.asset_id
         || layer?.asset_version && result.asset.version !== layer.asset_version)
@@ -150,7 +151,8 @@ export function useObjects(getLayers: () => MapLayer[], getTime: () => TemporalC
   async function showPicked(id: string, layerId: string) {
     resetLayer(layerId)
     if (!activeLayer()) return
-    if (activeLayer()?.category === 'POI') {
+    const summary = activeLayer()?.display_summary
+    if (summary && summary.road === 0 && summary.geometry === 0) {
       pendingPickedPage = id
       await select(id)
     } else await Promise.all([refresh(id), select(id)])
