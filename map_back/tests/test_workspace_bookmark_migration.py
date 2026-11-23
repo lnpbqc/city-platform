@@ -41,7 +41,8 @@ def core():
         if legacy_tables is None:
             legacy_tables = [name for name, in connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('bookmarks','alembic_version')")]
             for table in legacy_tables:
-                legacy_columns[table] = [row[1] for row in connection.execute('PRAGMA table_info("' + table + '")')]
+                # 0025 removes asset digests; compare the records and columns that remain.
+                legacy_columns[table] = [row[1] for row in connection.execute('PRAGMA table_info("' + table + '")') if row[1] != 'sha256']
         tables = legacy_tables
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         return {table: sorted(connection.execute('SELECT ' + ','.join('"' + column + '"' for column in legacy_columns[table]) + ' FROM "' + table + '"').fetchall(), key=repr) for table in tables}

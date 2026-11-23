@@ -5,6 +5,7 @@ import {
   getAsset,
   getAssetPage,
   getStats,
+  getStorageStats,
   reconcileAssets,
 } from '../api/api.ts'
 import type { AssetDetail, AssetRecord, AssetFilters, AssetReference, StatsOverview } from '../layers/types'
@@ -17,6 +18,9 @@ export function useAssets() {
   const stats = shallowRef<StatsOverview | null>(null)
   const statsLoading = ref(false)
   const statsError = ref('')
+  const storage = shallowRef<NonNullable<StatsOverview['storage']> | null>(null)
+  const storageLoading = ref(false)
+  const storageError = ref('')
   const query = shallowRef<AssetFilters>({})
   const loading = ref(false)
   const scanning = ref(false)
@@ -44,12 +48,26 @@ export function useAssets() {
     statsError.value = ''
     stats.value = null
     try {
-      const result = await getStats(true)
+      const result = await getStats()
       if (alive && version === statsVersion) stats.value = result
     } catch (cause) {
       if (alive && version === statsVersion) statsError.value = failure(cause)
     } finally {
       if (alive && version === statsVersion) statsLoading.value = false
+    }
+  }
+  async function refreshStorage() {
+    if (!alive || storageLoading.value) return
+    storageLoading.value = true
+    storageError.value = ''
+    storage.value = null
+    try {
+      const result = await getStorageStats()
+      if (alive) storage.value = result
+    } catch (cause) {
+      if (alive) storageError.value = failure(cause)
+    } finally {
+      if (alive) storageLoading.value = false
     }
   }
   async function refreshList() {
@@ -84,11 +102,11 @@ export function useAssets() {
   function setQuery(filters: AssetFilters) {
     query.value = { ...filters }
     page.value = 1
-    return refresh()
+    return refreshList()
   }
   function setPage(value: number) {
     page.value = Math.max(1, Math.trunc(value))
-    return refresh()
+    return refreshList()
   }
   async function scan() {
     scanning.value = true
@@ -190,6 +208,9 @@ export function useAssets() {
     stats,
     statsLoading,
     statsError,
+    storage,
+    storageLoading,
+    storageError,
     query,
     setQuery,
     setPage,
@@ -199,6 +220,7 @@ export function useAssets() {
     message,
     refresh,
     refreshStats,
+    refreshStorage,
     scan,
     detail,
     detailId,

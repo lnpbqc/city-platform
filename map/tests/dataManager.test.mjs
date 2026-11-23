@@ -9,11 +9,12 @@ const asset = { id: 'asset-one', name: '点位资产', original_name: 'points.ge
   protected: false, entry_url: '/data-files/asset-one/data.geojson', status: 'active', error: '', byte_size: 20, file_count: 1,
   uploaded_at: null, discovered_at: '2026-10-25T00:00:00Z', current_version: '1.0.0', source: '', references: [], reference_count: 0 }
 const overview = { asset_count: 61, object_count: 8, run_count: 3, total_byte_size: 100, assets_by_type: { geojson: 61 }, assets_added_last_7_days: 2 }
-let calls, list, statistics
+let calls, list, statistics, storageStatistics
 beforeEach(() => {
-  calls = { pages: [], statistics: 0, detail: [], writes: 0 }
+  calls = { pages: [], statistics: 0, storage: 0, detail: [], writes: 0 }
   list = async query => ({ items: [asset], total: 61, ...query })
   statistics = async () => overview
+  storageStatistics = async () => ({ source_bytes: 100, render_bytes: 2048, database_bytes: 3072, temporary_bytes: 1024 })
   globalThis.Document = class {}
   globalThis.ShadowRoot = class {}
   globalThis.document = Object.assign(new Document(), { activeElement: null })
@@ -22,7 +23,8 @@ mock.module('../src/api/api.ts', { exports: {
   ApiError: class extends Error {},
   getScenes: async () => ({ items: [], total: 4 }),
   getAssetPage: query => { calls.pages.push({ ...query }); return list(query) },
-  getStats: () => { calls.statistics++; return statistics() },
+  getStats: includeStorage => { calls.statistics++; if (includeStorage) calls.storage++; return statistics() },
+  getStorageStats: () => { calls.storage++; return storageStatistics() },
   getAsset: async id => { calls.detail.push(id); return { ...asset, id, files: [] } },
   deleteAsset: async () => { calls.writes++ }, reconcileAssets: async () => { calls.writes++; return { discovered: 0 } },
 } })
@@ -107,6 +109,7 @@ test('overview shows real object and run totals and failed statistics leave asse
   assert.match(ctx.text(), /运行次数\s*3\s*次/)
   statistics = async () => { throw new Error('无权限：统计读取受限 · trace_id: stats') }
   ctx.state.changeTab('assets'); await flush()
+  await ctx.state.refreshStats(); await flush()
   assert.match(ctx.text(), /无权限查看综合统计/)
   assert.match(ctx.text(), /点位资产/)
   assert.doesNotMatch(ctx.text(), /资产目录加载失败|还没有资产/)
@@ -154,7 +157,6 @@ test('asset and registration empty states distinguish forbidden, failed, empty a
 const elements = (node, matches) => [node, ...(node.children ?? []).flatMap(child => elements(child, matches))].filter(matches)
 
 test('overview keeps four metrics with storage breakdown in collapsed details and labeled filters', async t => {
-  statistics = async () => ({ ...overview, storage: { render_bytes: 2048, database_bytes: 3072, temporary_bytes: 1024 } })
   const ctx = await setup(t)
   const cards = elements(ctx.root, node => node.class?.split(' ').includes('stat-card'))
   assert.equal(cards.length, 4)
@@ -162,6 +164,9 @@ test('overview keeps four metrics with storage breakdown in collapsed details an
   assert.match(text(cards[3]), /源资产容量100B/)
   const details = elements(ctx.root, node => node.class === 'stats-details')[0]
   assert.equal(details.open, undefined)
+  details.open = true
+  details.onToggle({ currentTarget: details })
+  await flush()
   const storage = elements(details, node => node.class === 'storage-card')[0]
   assert.match(text(storage), /源资产容量100 B/)
   assert.match(text(storage), /显示产物2.0 KB/)
@@ -192,6 +197,71 @@ test('overview shows zero values, grouped large counts and missing storage witho
   assert.equal(ctx.state.bytes(1024), '1.0 KB')
   assert.equal(ctx.state.bytes(0), '0 B')
   assert.equal(calls.writes, 0)
+})
+
+test('initial refresh is lightweight and page/filter/sort changes only request the asset list', async t => {
+  const ctx = await setup(t)
+  assert.equal(calls.pages.length, 1)
+  assert.equal(calls.statistics, 1)
+  assert.equal(calls.storage, 0)
+  await ctx.state.setPage(2)
+  await ctx.state.setQuery({ q: '道路', sort: '-byte_size' })
+  assert.equal(calls.pages.length, 3)
+  assert.equal(calls.statistics, 1)
+  assert.equal(calls.storage, 0)
+  await ctx.state.refresh()
+  assert.equal(calls.statistics, 2)
+  assert.equal(calls.storage, 0)
+})
+
+test('storage loads on expansion, deduplicates pending requests and reloads on reopening', async t => {
+  let resolveStorage
+  storageStatistics = () => new Promise(resolve => { resolveStorage = resolve })
+  const ctx = await setup(t)
+  const details = elements(ctx.root, node => node.tagName === 'DETAILS')[0]
+  details.open = true
+  details.onToggle({ currentTarget: details })
+  await flush()
+  assert.equal(calls.storage, 1)
+  assert.match(ctx.text(), /正在读取空间统计/)
+  assert.equal(ctx.state.stats.asset_count, 61)
+  await ctx.state.refreshStorage()
+  assert.equal(calls.storage, 1)
+  details.open = false
+  details.onToggle({ currentTarget: details })
+  assert.equal(calls.storage, 1)
+  resolveStorage({ render_bytes: 2048, database_bytes: 3072, temporary_bytes: 1024 })
+  await flush()
+  assert.match(ctx.text(), /显示产物2.0 KB/)
+  storageStatistics = async () => ({ render_bytes: 4096, database_bytes: 3072, temporary_bytes: 1024 })
+  details.open = true
+  details.onToggle({ currentTarget: details })
+  await flush()
+  assert.equal(calls.storage, 2)
+  assert.match(ctx.text(), /显示产物4.0 KB/)
+  assert.equal(calls.statistics, 1)
+})
+
+test('failed storage reads keep overview and asset rows usable and can be retried in place', async t => {
+  const ctx = await setup(t)
+  ctx.state.changeTab('assets'); await flush()
+  storageStatistics = async () => { throw new Error('磁盘统计暂时不可用') }
+  const details = elements(ctx.root, node => node.tagName === 'DETAILS')[0]
+  details.open = true
+  details.onToggle({ currentTarget: details })
+  await flush()
+  assert.match(ctx.text(), /磁盘统计暂时不可用/)
+  assert.match(ctx.text(), /点位资产/)
+  assert.equal(ctx.state.stats.asset_count, 61)
+  assert.equal(ctx.state.statsError, '')
+  assert.equal(details.open, true)
+  const retry = elements(details, node => node.tagName === 'BUTTON' && text(node) === '刷新空间统计')[0]
+  storageStatistics = async () => ({ render_bytes: 10, database_bytes: 20, temporary_bytes: 30 })
+  await retry.onClick(); await flush()
+  assert.doesNotMatch(ctx.text(), /磁盘统计暂时不可用/)
+  assert.match(ctx.text(), /显示产物10 B/)
+  assert.equal(calls.storage, 2)
+  assert.equal(details.open, true)
 })
 
 test('overview preserves metric placeholders while loading and offers retry after statistics fail', async t => {

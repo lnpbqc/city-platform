@@ -178,11 +178,8 @@ export const getAssetPage = (query: AssetQuery = {}) => {
   }
   return request<Page<AssetRecord>>(`/api/assets?${params}`)
 }
-export const getStats = async (includeStorage = false) => {
-  const overview = await request<StatsOverview>('/api/stats/overview')
-  if (includeStorage) overview.storage = await request<StatsOverview['storage']>('/api/stats/storage').catch(() => null)
-  return overview
-}
+export const getStats = () => request<StatsOverview>('/api/stats/overview')
+export const getStorageStats = () => request<NonNullable<StatsOverview['storage']>>('/api/stats/storage')
 export const getAssetVersions = (id: string) =>
   request<AssetVersionRecord[]>(`/api/assets/${encodeURIComponent(id)}/versions`)
 export const getAssetVersion = (id: string, version: string, signal?: AbortSignal) =>

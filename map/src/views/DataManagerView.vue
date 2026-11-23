@@ -64,6 +64,9 @@ const {
   stats,
   statsLoading,
   statsError,
+  storage,
+  storageLoading,
+  storageError,
   setQuery,
   setPage,
   loading,
@@ -72,6 +75,7 @@ const {
   message,
   refresh,
   refreshStats,
+  refreshStorage,
   scan,
   detail,
   detailId,
@@ -87,6 +91,9 @@ const {
   cancelDelete,
   confirmDelete,
 } = useAssets()
+function toggleStatsDetails(event: Event) {
+  if ((event.currentTarget as HTMLDetailsElement).open) void refreshStorage()
+}
 const records = computed(() => props.layers.filter((layer) => !layer.builtin))
 const filteredRecords = computed(() =>
   records.value.filter(
@@ -244,15 +251,19 @@ watch(
         <strong>{{ statsError.startsWith('无权限：') ? '无权限查看综合统计' : '综合统计加载失败' }}</strong>
         <span>{{ statsError }}</span><button class="text-button" @click="refreshStats">重试统计</button>
         </div>
-        <details v-else-if="stats" class="stats-details">
+        <details v-else-if="stats" class="stats-details" @toggle="toggleStatsDetails">
           <summary>查看明细</summary>
           <div class="stats-breakdowns">
             <section><h3>资产类型</h3><dl class="type-breakdown"><div v-for="(amount, type) in stats.assets_by_type" :key="type"><dt>{{ assetTypeNames[type] ?? type }}</dt><dd>{{ count(amount) }} 份</dd></div></dl><p v-if="!Object.keys(stats.assets_by_type).length" class="stat-caption">暂无资产</p></section>
-            <section class="storage-card"><h3>空间明细</h3><dl>
+            <section class="storage-card" :aria-busy="storageLoading"><h3>空间明细</h3>
+              <button class="text-button" :disabled="storageLoading" @click="refreshStorage">刷新空间统计</button>
+              <p v-if="storageLoading" class="stats-message" role="status">正在读取空间统计…</p>
+              <p v-else-if="storageError" class="stats-message stats-error" role="alert">{{ storageError }}</p>
+              <dl v-else>
               <div><dt>源资产容量</dt><dd>{{ bytes(stats.total_byte_size) }}</dd></div>
-              <div><dt>显示产物</dt><dd>{{ stats.storage ? bytes(stats.storage.render_bytes) : '暂不可用' }}</dd></div>
-              <div><dt>数据库（含索引）</dt><dd>{{ stats.storage ? bytes(stats.storage.database_bytes) : '暂不可用' }}</dd></div>
-              <div><dt>临时空间</dt><dd>{{ stats.storage ? bytes(stats.storage.temporary_bytes) : '暂不可用' }}</dd></div>
+              <div><dt>显示产物</dt><dd>{{ storage ? bytes(storage.render_bytes) : '暂不可用' }}</dd></div>
+              <div><dt>数据库（含索引）</dt><dd>{{ storage ? bytes(storage.database_bytes) : '暂不可用' }}</dd></div>
+              <div><dt>临时空间</dt><dd>{{ storage ? bytes(storage.temporary_bytes) : '暂不可用' }}</dd></div>
             </dl></section>
           </div>
         </details>

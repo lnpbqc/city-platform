@@ -5,14 +5,14 @@ from zipfile import ZipFile
 
 import pytest
 
-from app.services import assets
+from app.services import tiles_download
 from app.database import FILES_DIR, STORAGE_DIR, SessionLocal
 from app.models import Asset
 from test_layers import GEO, TILESET, upload, zip_data
 
 
 def temporary_downloads():
-    return set((STORAGE_DIR / "tmp").glob("download-*"))
+    return set((STORAGE_DIR / "tmp").glob("*download-*"))
 
 
 def test_geojson_download_is_exact_and_retains_asset_and_registration(client):
@@ -66,13 +66,14 @@ def test_download_rejects_missing_files_and_unrecognized_identity(client):
 
 def test_failed_packaging_cleans_partial_download_and_can_retry(client, monkeypatch):
     layer = upload(client, zip_data({"tileset.json": json.dumps(TILESET)}), "3dtiles", "sample.zip").json()
-    original = assets.ZipFile.write
+    original = tiles_download.ZipFile.open
     def fail(*args, **kwargs):
         raise OSError("simulated packaging failure")
     before = temporary_downloads()
-    monkeypatch.setattr(assets.ZipFile, "write", fail)
-    assert client.get(f"/api/assets/{layer['asset_id']}/download").status_code == 409
+    monkeypatch.setattr(tiles_download.ZipFile, "open", fail)
+    with pytest.raises(OSError, match="simulated packaging failure"):
+        client.get(f"/api/assets/{layer['asset_id']}/download")
     assert temporary_downloads() == before
     assert client.get(layer["url"]).status_code == 200
-    monkeypatch.setattr(assets.ZipFile, "write", original)
+    monkeypatch.setattr(tiles_download.ZipFile, "open", original)
     assert client.get(f"/api/assets/{layer['asset_id']}/download").status_code == 200
