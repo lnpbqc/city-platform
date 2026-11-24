@@ -132,6 +132,12 @@ export interface StatsOverview {
   assets_by_type: Record<string, number>
   assets_added_last_7_days: number
 }
+export interface UploadLimits {
+  geojson_max_bytes: number
+  zip_max_bytes: number
+  zip_expanded_max_bytes: number
+  zip_max_entries: number
+}
 export interface AssetRegisterInput {
   name: string
   type: LayerKind | 'network'

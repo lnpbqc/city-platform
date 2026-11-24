@@ -8,8 +8,8 @@ import {
   FileArchive,
   FileJson,
 } from "@lucide/vue";
-import { ApiError, registerAsset, saveLayer, uploadLayer } from "../../api/api";
-import type { LayerInput, LayerKind, LayerRecord } from "../../layers/types";
+import { ApiError, getUploadLimits, registerAsset, saveLayer, uploadLayer } from "../../api/api";
+import type { LayerInput, LayerKind, LayerRecord, UploadLimits } from "../../layers/types";
 import { poiFile } from "../../map/poi";
 import { categoryOptions } from "../../layers/layerTree";
 
@@ -56,8 +56,30 @@ const phase = ref<"uploading" | "validating" | "">("");
 let controller: AbortController | null = null;
 let alive = true;
 const dialog = ref<HTMLElement | null>(null);
-const limit = computed(() => (kind.value === "geojson" ? 1024 : 10 * 1024));
+const limits = ref<UploadLimits | null>(null);
+const limitsLoading = ref(true);
+const limitsError = ref("");
+const limitsController = new AbortController();
+const limit = computed(() => limits.value
+  ? kind.value === "geojson" ? limits.value.geojson_max_bytes : limits.value.zip_max_bytes
+  : 0);
 let previousFocus: HTMLElement | null = null;
+
+function formatLimit(size: number) {
+  return size % 1024 ** 3 === 0 ? `${size / 1024 ** 3} GiB` : `${size / 1024 ** 2} MiB`;
+}
+async function loadLimits() {
+  limitsLoading.value = true;
+  limitsError.value = "";
+  try {
+    const result = await getUploadLimits(limitsController.signal);
+    if (alive) limits.value = result;
+  } catch (cause) {
+    if (alive) limitsError.value = cause instanceof Error ? cause.message : "上传限制读取失败";
+  } finally {
+    if (alive) limitsLoading.value = false;
+  }
+}
 
 function selectFile(event: Event) {
   const chosen = (event.target as HTMLInputElement).files?.[0] ?? null;
@@ -65,8 +87,8 @@ function selectFile(event: Event) {
   if (chosen && !name.value)
     name.value = chosen.name.replace(/\.(zip|geojson|json)$/i, "");
   error.value =
-    chosen && chosen.size > limit.value * 1024 * 1024
-      ? `文件超过 ${limit.value} MB 上限`
+    chosen && limits.value && chosen.size > limit.value
+      ? `文件超过 ${formatLimit(limit.value)} 上限`
       : "";
 }
 async function submit() {
@@ -77,14 +99,18 @@ async function submit() {
     error.value = "请输入 1 至 80 字的分类名称";
     return;
   }
+  if (mode.value === "upload" && !limits.value) {
+    error.value = limitsLoading.value ? "正在读取上传限制，请稍候" : "请先重试读取上传限制";
+    return;
+  }
   if (
     mode.value === "upload" &&
     !createEmptyPoi.value &&
-    (!file.value || file.value.size > limit.value * 1024 * 1024)
+    (!file.value || file.value.size > limit.value)
   ) {
     error.value = !file.value
       ? "请选择数据文件"
-      : `文件超过 ${limit.value} MB 上限`;
+      : `文件超过 ${formatLimit(limit.value)} 上限`;
     return;
   }
   busy.value = true;
@@ -184,12 +210,14 @@ function onKey(event: KeyboardEvent) {
   }
 }
 onMounted(() => {
+  void loadLimits();
   previousFocus = document.activeElement as HTMLElement;
   dialog.value?.focus();
   document.addEventListener("keydown", onKey);
 });
 onBeforeUnmount(() => {
   alive = false;
+  limitsController.abort();
   controller?.abort();
   document.removeEventListener("keydown", onKey);
   previousFocus?.focus();
@@ -269,9 +297,9 @@ onBeforeUnmount(() => {
               file?.name || "点击选择数据文件"
             }}</strong
             ><span>{{
-              kind === "geojson"
-                ? "WGS84 GeoJSON，最大 1 GiB（1,073,741,824 字节）"
-                : "包含 tileset.json 的 ZIP，最大 10 Gib"
+              limits
+                ? `${kind === "geojson" ? "WGS84 GeoJSON" : "包含 tileset.json 的 ZIP"}，最大 ${formatLimit(limit)}`
+                : "上传限制尚未读取"
             }}</span
             ><input
               :key="kind"
@@ -328,6 +356,12 @@ onBeforeUnmount(() => {
               placeholder="例如：WGS84，经纬度；高程单位：米"
           /></label>
         </fieldset>
+        <template v-if="mode === 'upload'">
+          <p v-if="limitsLoading" class="form-hint" role="status">正在读取上传限制…</p>
+          <p v-else-if="limitsError" class="form-error" role="alert">
+            {{ limitsError }} <button type="button" @click="loadLimits">重试读取上传限制</button>
+          </p>
+        </template>
         <p v-if="error" class="form-error" role="alert">{{ error }}</p>
         <p v-if="notice" class="form-hint" role="status">{{ notice }}</p>
         <div
@@ -348,9 +382,9 @@ onBeforeUnmount(() => {
           }}</span>
           <button type="button" @click="controller?.abort()">取消上传</button>
         </div>
-        <p v-if="mode === 'upload' && kind === '3dtiles'" class="form-hint">
-          支持已地理配准的 3D Tiles。ZIP 解压总量不超过 20 GiB，归档条目不超过
-          10,000,000 项（含目录）。
+        <p v-if="mode === 'upload' && kind === '3dtiles' && limits" class="form-hint">
+          支持已地理配准的 3D Tiles。ZIP 解压总量不超过 {{ formatLimit(limits.zip_expanded_max_bytes) }}，归档条目不超过
+          {{ limits.zip_max_entries.toLocaleString('zh-CN') }} 项（含目录）。
         </p>
         <footer class="dialog-footer">
           <span>{{
@@ -360,7 +394,7 @@ onBeforeUnmount(() => {
                 : "正在保存…"
               : "保存后留在管理页，可按需加入地图"
           }}</span
-          ><button class="primary-button" type="submit" :disabled="busy">
+          ><button class="primary-button" type="submit" :disabled="busy || (mode === 'upload' && !limits)">
             <LoaderCircle v-if="busy" :size="16" class="spin" />{{
               busy
                 ? "正在保存"

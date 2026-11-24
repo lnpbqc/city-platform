@@ -19,6 +19,13 @@ class VersionOutput(BaseModel):
     api_version: str
 
 
+class UploadLimitsOutput(BaseModel):
+    geojson_max_bytes: int
+    zip_max_bytes: int
+    zip_expanded_max_bytes: int
+    zip_max_entries: int
+
+
 class Page(BaseModel, Generic[T]):
     items: list[T]
     total: int = Field(ge=0)

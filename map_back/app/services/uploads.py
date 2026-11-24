@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import stat
 from pathlib import Path, PurePosixPath
@@ -7,10 +8,20 @@ from zipfile import BadZipFile, ZipFile
 from fastapi import HTTPException, UploadFile
 from app.services.spatial import parse_geometry
 
-GEOJSON_LIMIT = 1024 * 1024 * 1024
-ZIP_LIMIT = 10 * 1024 * 1024 * 1024
-EXPANDED_LIMIT = 20 * 1024 * 1024 * 1024
-FILE_LIMIT = 10_000_000
+def _positive_int(name: str, default: int):
+    try:
+        value = int(os.environ.get(name, str(default)))
+        if value > 0:
+            return value
+    except ValueError:
+        pass
+    raise ValueError(f'{name} 必须为正整数')
+
+
+GEOJSON_LIMIT = _positive_int('MAP_UPLOAD_GEOJSON_MAX_MIB', 1024) * 1024 ** 2
+ZIP_LIMIT = _positive_int('MAP_UPLOAD_ZIP_MAX_MIB', 10240) * 1024 ** 2
+EXPANDED_LIMIT = _positive_int('MAP_UPLOAD_ZIP_EXPANDED_MAX_MIB', 20480) * 1024 ** 2
+FILE_LIMIT = _positive_int('MAP_UPLOAD_ZIP_MAX_ENTRIES', 10_000_000)
 
 
 def invalid(message: str):
@@ -25,7 +36,7 @@ async def receive(file: UploadFile, target: Path, limit: int, *, cancel=None):
                 cancel()
             total += len(chunk)
             if total > limit:
-                raise HTTPException(413, f"上传文件超过 {limit // 1024 // 1024} MB 上限")
+                raise HTTPException(413, f"上传文件超过 {limit // 1024 // 1024} MiB 上限")
             output.write(chunk)
     if not total:
         invalid("文件为空")

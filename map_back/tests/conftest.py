@@ -7,9 +7,17 @@ import pytest
 from alembic import command
 from alembic.config import Config
 
+import app  # Load local configuration before replacing it with test settings.
+
 _storage = tempfile.TemporaryDirectory(prefix="city-map-tests-")
 os.environ["MAP_STORAGE_DIR"] = _storage.name
 os.environ.pop("MAP_DATABASE_URL", None)
+os.environ.update({
+    'MAP_UPLOAD_GEOJSON_MAX_MIB': '1024',
+    'MAP_UPLOAD_ZIP_MAX_MIB': '10240',
+    'MAP_UPLOAD_ZIP_EXPANDED_MAX_MIB': '20480',
+    'MAP_UPLOAD_ZIP_MAX_ENTRIES': '10000000',
+})
 
 from app.database import FILES_DIR, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402

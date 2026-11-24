@@ -15,6 +15,7 @@
 | 自定义登记 | `PATCH /api/layers/{id}`、`DELETE /api/layers/{id}` | 修改完整登记信息或删除登记，文件保留 |
 | 自定义状态 | `PATCH /api/layers/{id}/map-state` | 修改自定义层的加入、显隐和透明度 |
 | 上传 | `POST /api/layers/upload` | multipart 上传 GeoJSON 或 3D Tiles ZIP，校验后建立资产和登记 |
+| 上传限制 | `GET /api/upload-limits` | 当前 GeoJSON、ZIP、解压总量和归档条目上限 |
 | POI 快照 | `PUT /api/layers/{id}/poi-data` | multipart 提交 `file`、编辑时的 `asset_id` 和 `version`，发布新的受管快照并更新当前图层 |
 | POI 单点变更 | `POST /api/layers/{id}/poi-features` | JSON 提交单点新增、修改或删除，由服务端流式重写新快照 |
 | 地图视野 | `POST /api/map/viewport` | 固定资产版本的受控显示副本，携带原始对象身份及截断标志 |
@@ -44,7 +45,9 @@
 
 ## 通用规则
 
-GeoJSON 使用现有上传接口，`category` 只表示目录分组，文件可混合点、线和面。上传及兼容 POI 快照接口上限为 1 GiB（1,073,741,824 字节），成功返回更新后的图层登记。若编辑时的资产引用已过期，返回 `409 POI_SNAPSHOT_CONFLICT`，客户端应重新加载后编辑。
+GeoJSON 使用现有上传接口，`category` 只表示目录分组，文件可混合点、线和面。上传及兼容 POI 快照接口的大小上限由 `MAP_UPLOAD_GEOJSON_MAX_MIB` 配置，默认为 1 GiB（1,073,741,824 字节），成功返回更新后的图层登记。若编辑时的资产引用已过期，返回 `409 POI_SNAPSHOT_CONFLICT`，客户端应重新加载后编辑。
+
+`GET /api/upload-limits` 返回四项整数：`geojson_max_bytes`、`zip_max_bytes`、`zip_expanded_max_bytes`（单位均为字节）及 `zip_max_entries`（含目录）。仅返回上传限制，不返回其他环境配置。上传弹窗据此显示限制并校验文件大小，后端仍执行最终检查。
 
 - JSON 使用 UTF-8。接口时间须带时区并按 UTC 输出；GeoJSON 使用 WGS84 经纬度，可选高程为米。相机位置经纬度为度、高度为米，`heading/pitch/roll` 为弧度。
 - 资产引用形如 `{"asset_id":"net-001","version":"1.0.0"}`。发布版本不可变，与 `tileset.json` 的格式版本独立。

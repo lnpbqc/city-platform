@@ -1,8 +1,9 @@
 from fastapi import APIRouter
 from fastapi import Request
 
-from app.schemas.common import VersionOutput
+from app.schemas.common import UploadLimitsOutput, VersionOutput
 from app.services.routing import MODEL_VERSION
+from app.services import uploads
 
 router = APIRouter()
 
@@ -10,6 +11,16 @@ router = APIRouter()
 @router.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+@router.get("/api/upload-limits", response_model=UploadLimitsOutput)
+def upload_limits():
+    return {
+        'geojson_max_bytes': uploads.GEOJSON_LIMIT,
+        'zip_max_bytes': uploads.ZIP_LIMIT,
+        'zip_expanded_max_bytes': uploads.EXPANDED_LIMIT,
+        'zip_max_entries': uploads.FILE_LIMIT,
+    }
 
 
 @router.get("/api/version", response_model=VersionOutput)

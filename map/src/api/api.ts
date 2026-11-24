@@ -1,5 +1,5 @@
 import { v4 as randomUUID } from 'uuid'
-import type { AssetDetail, AssetRecord, AssetQuery, AssetRegisterInput, AssetVersionRecord, Page, StatsOverview, LayerInput, LayerRecord, LayerCatalogRecord, LayerMapState, Bookmark, BookmarkInput, ObjectRecord, ObjectQuery, GeometryDocument } from '../layers/types'
+import type { AssetDetail, AssetRecord, AssetQuery, AssetRegisterInput, AssetVersionRecord, Page, StatsOverview, UploadLimits, LayerInput, LayerRecord, LayerCatalogRecord, LayerMapState, Bookmark, BookmarkInput, ObjectRecord, ObjectQuery, GeometryDocument } from '../layers/types'
 import type { CampusKey } from '../map/campuses'
 import type { DisplayRegion, DisplayRegionView } from '../map/displayRegions'
 import type { SceneInput, SceneRecord, NetworkRecord, RunInput, RunRecord, RunSnapshot, RunResult, RunQuery } from '../simulation/simulationTypes'
@@ -179,6 +179,7 @@ export const getAssetPage = (query: AssetQuery = {}) => {
   return request<Page<AssetRecord>>(`/api/assets?${params}`)
 }
 export const getStats = () => request<StatsOverview>('/api/stats/overview')
+export const getUploadLimits = (signal?: AbortSignal) => request<UploadLimits>('/api/upload-limits', { signal })
 export const getStorageStats = () => request<NonNullable<StatsOverview['storage']>>('/api/stats/storage')
 export const getAssetVersions = (id: string) =>
   request<AssetVersionRecord[]>(`/api/assets/${encodeURIComponent(id)}/versions`)

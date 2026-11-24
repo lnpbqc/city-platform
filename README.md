@@ -11,9 +11,14 @@ Windows 本机单用户地图工作台，支持图层与数据管理、空间查
 ```powershell
 Set-Location D:\city\map_back
 uv sync --no-dev
+if (-not (Test-Path -LiteralPath .env)) {
+    Copy-Item -LiteralPath .env.example -Destination .env
+}
 uv run --no-dev alembic upgrade head
 uv run --no-dev uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
+
+上传大小、解压总量和归档条目上限在 `map_back/.env` 中配置，默认值见 `.env.example`。修改后重启后端，前端自动读取生效值；系统环境变量优先。
 
 前端：
 

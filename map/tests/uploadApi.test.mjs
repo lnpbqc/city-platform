@@ -102,6 +102,17 @@ test('XHR network failure has the shared client diagnostic code', async (t) => {
   await assert.rejects(uploading, (error) => error.code === 'NETWORK_ERROR' && error.traceId.startsWith('client-'))
 })
 
+test('upload limits API returns only the server response and forwards cancellation', async (t) => {
+  const limits = { geojson_max_bytes: 1024 ** 3, zip_max_bytes: 10 * 1024 ** 3, zip_expanded_max_bytes: 20 * 1024 ** 3, zip_max_entries: 10000000 }
+  const controller = new AbortController()
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/upload-limits')
+    assert.equal(options.signal, controller.signal)
+    return new Response(JSON.stringify(limits))
+  })
+  assert.deepEqual(await api.getUploadLimits(controller.signal), limits)
+})
+
 test('paged asset APIs encode filters and preserve old getAssets', async (t) => {
   const requests = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
