@@ -321,9 +321,10 @@ cd "$CITY_REPO"
 
 修改切片地址或令牌后重启两个应用；更新 Supervisor 配置后执行 `reread` 和 `update`。
 
-修改 Caddyfile 后先验证，再平滑加载：
+修改 Caddyfile（`~/.config/city/Caddyfile`） 后先覆盖、验证，再平滑加载：
 
 ```bash
+sudo install -m 644 "$CITY_DEPLOY_DIR/Caddyfile" /etc/caddy/Caddyfile
 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 ```

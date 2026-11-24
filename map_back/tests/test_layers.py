@@ -69,6 +69,43 @@ def test_tiles_zip_preserves_relative_paths(client, prefix):
     assert client.get(url.removesuffix("tileset.json") + "nested/content.glb").content == b"sample"
 
 
+def test_zip_reuses_upload_file_and_inventory(client, monkeypatch):
+    from app.services import assets
+    from app.models import Asset, AssetVersion
+    scans = []
+    original_inventory = assets.inventory_directory
+    original_extract = layers.extract_tiles
+    streams = []
+
+    def inventory(root):
+        scans.append(root)
+        return original_inventory(root)
+
+    def no_transfer(*args, **kwargs):
+        raise AssertionError('ZIP must not be copied through receive')
+
+    def extract(source, destination, **kwargs):
+        streams.append(source)
+        assert not isinstance(source, (str, bytes, os.PathLike))
+        assert not (destination.parent / 'upload.zip').exists()
+        return original_extract(source, destination, **kwargs)
+
+    monkeypatch.setattr(assets, 'inventory_directory', inventory)
+    monkeypatch.setattr(layers, 'receive', no_transfer)
+    monkeypatch.setattr(layers, 'extract_tiles', extract)
+    payload = {'tileset.json': json.dumps(TILESET), 'nested/data.glb': b'model'}
+    response = upload(client, zip_data(payload), '3dtiles', 'model.zip')
+    assert response.status_code == 201, response.text
+    assert len(scans) == 1
+    assert streams[0].closed
+    with SessionLocal() as session:
+        asset = session.get(Asset, response.json()['asset_id'])
+        version = session.get(AssetVersion, (asset.id, asset.current_version))
+        assert asset.file_count == version.file_count == 2
+        assert asset.byte_size == version.byte_size == sum(len(value.encode() if isinstance(value, str) else value) for value in payload.values())
+        assert version.file_manifest == [{'path': 'nested/data.glb', 'size': 5}, {'path': 'tileset.json', 'size': len(payload['tileset.json'].encode())}]
+
+
 @pytest.mark.parametrize("value", [b"broken", b"[]", b"{}", json.dumps({**GEO, "crs": {}}).encode(), json.dumps({"type": "FeatureCollection", "features": [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [999, 99]}}]}).encode()])
 def test_invalid_geojson_cleans_temporary_files(client, value):
     before = set(layers.FILES_DIR.iterdir())
@@ -100,13 +137,15 @@ def test_zip_path_errors_explain_the_exact_reason(client, path, message):
 
 
 @pytest.mark.parametrize("after_publish", [False, True])
-def test_disconnected_upload_cleans_files_and_does_not_commit(client, monkeypatch, after_publish):
+@pytest.mark.parametrize("kind", ['geojson', '3dtiles'])
+def test_disconnected_upload_cleans_files_and_does_not_commit(client, monkeypatch, after_publish, kind):
     from starlette.requests import Request
     checks = iter([False, True] if after_publish else [True])
     async def disconnected(self):
         return next(checks)
     monkeypatch.setattr(Request, "is_disconnected", disconnected)
-    response = upload(client, json.dumps(GEO).encode())
+    payload = json.dumps(GEO).encode() if kind == 'geojson' else zip_data({'tileset.json': json.dumps(TILESET)})
+    response = upload(client, payload, kind, 'model.zip' if kind == '3dtiles' else 'data.geojson')
     assert response.status_code == 400
     assert client.get("/api/assets").json() == []
     assert client.get("/api/layers").json() == []
@@ -135,13 +174,15 @@ def test_encrypted_zip_and_file_count(client, monkeypatch):
     assert upload(client, zip_data({"tileset.json": json.dumps(TILESET), "extra.txt": "x"}), "3dtiles", "city.zip").status_code == 422
 
 
-def test_database_failure_removes_published_upload(client, monkeypatch):
+@pytest.mark.parametrize("kind", ['geojson', '3dtiles'])
+def test_database_failure_removes_published_upload(client, monkeypatch, kind):
     before = set(layers.FILES_DIR.iterdir())
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise RuntimeError("simulated database failure")
     monkeypatch.setattr(layers, "create_layer", fail)
     with pytest.raises(RuntimeError, match="simulated database failure"):
-        upload(client, json.dumps(GEO).encode())
+        payload = json.dumps(GEO).encode() if kind == 'geojson' else zip_data({'tileset.json': json.dumps(TILESET)})
+        upload(client, payload, kind, 'model.zip' if kind == '3dtiles' else 'data.geojson')
     assert set(layers.FILES_DIR.iterdir()) == before
     assert not list((STORAGE_DIR / "tmp").iterdir())
 
@@ -214,6 +255,28 @@ def test_size_and_expansion_limits(client, monkeypatch):
     monkeypatch.setattr(uploads, "EXPANDED_LIMIT", 16)
     assert upload(client, zip_data({"tileset.json": " " * 100}), "3dtiles", "city.zip").status_code == 413
     assert client.get("/api/layers").json() == []
+
+
+def test_zip_upload_actual_size_boundary_and_empty_file(client, monkeypatch):
+    payload = zip_data({'tileset.json': json.dumps(TILESET)})
+    monkeypatch.setattr(layers, 'ZIP_LIMIT', len(payload))
+    assert upload(client, payload, '3dtiles', 'model.zip').status_code == 201
+    monkeypatch.setattr(layers, 'ZIP_LIMIT', len(payload) - 1)
+    assert upload(client, payload, '3dtiles', 'model.zip').status_code == 413
+    assert upload(client, b'', '3dtiles', 'empty.zip').status_code == 422
+    assert not list((STORAGE_DIR / 'tmp').iterdir())
+
+
+def test_zip_crc_failure_removes_temporary_files(client):
+    output = io.BytesIO()
+    with ZipFile(output, 'w') as bundle:
+        bundle.writestr('tileset.json', json.dumps(TILESET))
+        bundle.writestr('model.glb', b'original-model')
+    payload = bytearray(output.getvalue())
+    payload[payload.index(b'original-model')] ^= 1
+    assert upload(client, bytes(payload), '3dtiles', 'model.zip').status_code == 422
+    assert not list(FILES_DIR.iterdir())
+    assert not list((STORAGE_DIR / 'tmp').iterdir())
 
 
 def test_multigeometry_and_polygon_validation(client):

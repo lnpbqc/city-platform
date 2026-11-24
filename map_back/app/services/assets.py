@@ -351,7 +351,7 @@ def check_published_entries(session: Session):
             asset.status, asset.error = "unsafe", str(error)[:1000]
 
 
-def ensure_initial_version(session: Session, asset: Asset):
+def ensure_initial_version(session: Session, asset: Asset, *, metadata: dict | None = None):
     version = session.get(AssetVersion, (asset.id, asset.current_version))
     if version is None:
         version = AssetVersion(asset_id=asset.id, version=asset.current_version, entry_url=asset.entry_url,
@@ -362,8 +362,9 @@ def ensure_initial_version(session: Session, asset: Asset):
     if expired_source(session, asset.id, version.version):
         return version
     if asset.source_kind != "external" and asset.status == "active":
-        root, files, entry = published_files(asset, version.entry_url)
-        metadata = build_metadata(root, files, entry, asset.type, include_bounds=version.file_manifest is None)
+        if metadata is None:
+            root, files, entry = published_files(asset, version.entry_url)
+            metadata = build_metadata(root, files, entry, asset.type, include_bounds=version.file_manifest is None)
         if version.file_manifest is None:
             version.file_manifest = metadata["files"]
             version.bounds = metadata["bounds"]

@@ -1812,6 +1812,91 @@ const boundaryData = (id) => ({
 const response = (id) => ({ ok: true, json: async () => boundaryData(id) })
 const flush = () => new Promise(setImmediate)
 
+test('inactive map pauses render polling and viewport refresh and resumes without overlapping requests', async t => {
+  t.mock.method(GeoJsonDataSource, 'load', async () => new GeoJsonDataSource())
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const { controller, layer } = setup()
+  t.after(() => controller.destroy())
+  Object.assign(layer, { asset_id: 'asset', asset_version: '1', object_count: 0, category: 'POI', url: '/data-files/asset/data.geojson' })
+  let polls = 0, views = 0
+  const waiting = deferred()
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('/render?')) { polls++; return waiting.promise }
+    if (url === '/api/map/viewport') { views++; return Response.json({ type: 'FeatureCollection', features: [] }) }
+    return Response.json({ status: 'ready', entry_url: layer.url })
+  })
+  await controller.load(layer)
+  assert.equal(views, 1)
+  t.mock.timers.tick(5000)
+  assert.equal(polls, 1)
+  t.mock.timers.tick(10000)
+  assert.equal(polls, 1, 'one render request per layer may be pending')
+  controller.setActive(false)
+  controller.setRoadMaxLevel(layer, 1)
+  waiting.resolve(Response.json({ status: 'succeeded', key: 'ready', url: '/map.pmtiles' }))
+  await flush()
+  t.mock.timers.tick(10000)
+  assert.equal(polls, 1)
+  assert.equal(views, 1, 'hidden responses and settings changes do not reload the viewport')
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('/render?')) { polls++; return Response.json(null) }
+    if (url === '/api/map/viewport') { views++; return Response.json({ type: 'FeatureCollection', features: [] }) }
+    throw Error(url)
+  })
+  controller.setActive(true)
+  controller.setActive(true)
+  await flush()
+  assert.equal(polls, 2, 'returning immediately queries status once')
+  assert.equal(views, 2)
+  t.mock.timers.tick(5000)
+  await flush()
+  assert.equal(polls, 3)
+})
+
+test('a map initialized inactive waits until activation before loading its viewport', async t => {
+  t.mock.method(GeoJsonDataSource, 'load', async () => new GeoJsonDataSource())
+  const { controller, layer } = setup()
+  t.after(() => controller.destroy())
+  Object.assign(layer, { asset_id: 'asset', asset_version: '1', object_count: 0, category: 'POI', url: '/data-files/asset/data.geojson' })
+  let views = 0
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('/render?')) return Response.json(null)
+    if (url === '/api/map/viewport') { views++; return Response.json({ type: 'FeatureCollection', features: [] }) }
+    return Response.json({ status: 'ready', entry_url: layer.url })
+  })
+  controller.setActive(false)
+  await controller.load(layer)
+  assert.equal(views, 0)
+  controller.setActive(true)
+  await flush()
+  assert.equal(views, 1)
+})
+
+test('a viewport response arriving while inactive is discarded and activation reloads it', async t => {
+  let sources = 0, views = 0
+  t.mock.method(GeoJsonDataSource, 'load', async () => { sources++; return new GeoJsonDataSource() })
+  const { controller, layer } = setup()
+  t.after(() => controller.destroy())
+  Object.assign(layer, { asset_id: 'asset', asset_version: '1', object_count: 0, category: 'POI', url: '/data-files/asset/data.geojson' })
+  const pending = deferred()
+  const data = { type: 'FeatureCollection', features: [] }
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('/render?')) return Response.json(null)
+    if (url === '/api/map/viewport') return ++views === 1 ? pending.promise : Response.json(data)
+    return Response.json({ status: 'ready', entry_url: layer.url })
+  })
+  const loading = controller.load(layer)
+  await flush()
+  controller.setActive(false)
+  pending.resolve(Response.json(data))
+  await loading
+  assert.equal(sources, 0)
+  controller.setActive(true)
+  await flush()
+  assert.equal(views, 2)
+  assert.equal(sources, 1)
+})
+
 test('switching regions aborts and discards old boundaries while preserving user layers', async (t) => {
   const states = []
   const { controller, layer } = setup('geojson', (state) =>

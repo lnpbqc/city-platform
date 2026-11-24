@@ -69,9 +69,9 @@ async function setup(t, options = {}) {
   t.after(() => app.unmount())
   await flush()
   const state = app._instance.setupState
-  const calls = { load: [], paint: [], replay: [], camera: [], temporal: [], placement: [] }
+  const calls = { load: [], paint: [], replay: [], camera: [], temporal: [], placement: [], activity: [] }
   const ready = () => state.ready({ initialize: (_region, value) => calls.camera.push(value), getCamera: () => calls.camera.at(-1) ?? camera, setCamera: value => calls.camera.push(value),
-    getWeatherPoint: () => null,
+    getWeatherPoint: () => null, setActive: value => calls.activity.push(value), resume() {},
     load: async item => {
       calls.load.push({ asset_id: item.asset_id, asset_version: item.asset_version, source_kind: item.asset_source_kind, order: item.order })
       if (item.type === '3dtiles') calls.placement.push({ offset: item.tiles_height_offset_m, anchor: item.tiles_ground_anchor, align: item.tiles_align_to_terrain })
@@ -87,6 +87,16 @@ test('simulation exposes the ready controller to its basemap cards', async t => 
   const { state } = await setup(t)
   assert.equal(typeof state.basemapController?.getCamera, 'function')
   assert.match(source, /<BasemapSwitcher[^>]*:controller="basemapController"/)
+})
+
+test('simulation workspace synchronizes page activation with its controller', async t => {
+  const ctx = await setup(t)
+  assert.deepEqual(ctx.calls.activity, [true])
+  ctx.props.active = false
+  await flush()
+  ctx.props.active = true
+  await flush()
+  assert.deepEqual(ctx.calls.activity, [true, false, true])
 })
 test('simulation sidebar tabs switch without clearing the draft or result at every width', async t => {
   const { state } = await setup(t)

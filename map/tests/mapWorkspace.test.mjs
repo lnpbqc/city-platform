@@ -34,6 +34,7 @@ function setup(options = {}) {
   objects.selectArea = value => queries.push({ layer: objects.activeLayerId.value, geometry: value })
   options.objectActions?.(objects)
   const controller = {
+    activity: [], setActive(value) { this.activity.push(value) },
     cancellations: 0,
     initialize() {}, highlights: [], highlightObjects(...args) { this.highlights.push(args) }, objectPage() {}, setMode() {}, resume() {},
     cancelAreaSelection() { this.cancellations++; this.cancelled?.() },
@@ -82,6 +83,17 @@ function setup(options = {}) {
   panel.onMapReady(controller)
   return { panel, props, objects, controller, queries, events, cleanup() { hooks.forEach(hook => hook()); scope.stop() } }
 }
+
+test('map workspace synchronizes activation on readiness and page changes', async t => {
+  const ctx = setup()
+  t.after(() => ctx.cleanup())
+  assert.deepEqual(ctx.controller.activity, [true])
+  ctx.props.active = false
+  await vue.nextTick()
+  ctx.props.active = true
+  await vue.nextTick()
+  assert.deepEqual(ctx.controller.activity, [true, false, true])
+})
 
 test('narrow screens temporarily hide layers for details, restore the preference and allow switching panels', async t => {
   const { panel, cleanup } = setup()

@@ -24,10 +24,11 @@ from app.errors import ApiProblem, logger
 from app.services.object_index import index_asset
 from app.services.rendering import enqueue
 from app.services.layer_catalog import layer_orderable
+from app.services.asset_metadata import build_metadata
 
-def create_layer(body: LayerInput, session: Session):
+def create_layer(body: LayerInput, session: Session, *, asset: Asset | None = None):
     lock_catalog(session)
-    asset_id = asset_for_url(session, body.url, body.type)
+    asset_id = asset.id if asset is not None else asset_for_url(session, body.url, body.type)
     layer = Layer(id=str(uuid4()), **body.model_dump())
     bind_asset_version(session, layer, asset_id)
     if layer_has_calibrated_tiles(session, layer):
@@ -125,10 +126,12 @@ async def publish_layer_upload(
             raise HTTPException(422, "GeoJSON 请上传 .geojson/.json，3D Tiles 请上传 .zip")
         content = temporary / "content"
         content.mkdir()
-        target = content / "data.geojson" if type == "geojson" else temporary / "upload.zip"
-        started = perf_counter()
-        await receive(file, target, GEOJSON_LIMIT if type == "geojson" else ZIP_LIMIT, cancel=cancel)
-        logger.info("upload asset_id=%s stage=receive duration_ms=%.2f", identity, (perf_counter() - started) * 1000)
+        target = file.file
+        if type == "geojson":
+            target = content / "data.geojson"
+            started = perf_counter()
+            await receive(file, target, GEOJSON_LIMIT, cancel=cancel)
+            logger.info("upload asset_id=%s stage=receive duration_ms=%.2f", identity, (perf_counter() - started) * 1000)
         return await run_in_threadpool(_publish_received, identity, temporary, published, target,
             file.filename, name, type, category, source, coordinate_description, poi_target, cancel, final_cancel)
     finally:
@@ -141,6 +144,17 @@ async def publish_layer_upload(
 def _publish_received(identity, temporary, published, target, filename, name, type, category,
                       source, coordinate_description, poi_target, cancel, final_cancel):
     from app.services.geojson_stream import cancellation
+    if type == '3dtiles':
+        started = perf_counter()
+        cancel()
+        target.seek(0, 2)
+        size = target.tell()
+        target.seek(0)
+        if size > ZIP_LIMIT:
+            raise HTTPException(413, f"上传文件超过 {ZIP_LIMIT // 1024 ** 2} MiB 上限")
+        if not size:
+            raise HTTPException(422, "文件为空")
+        logger.info("upload asset_id=%s stage=zip_prepare bytes=%s duration_ms=%.2f", identity, size, (perf_counter() - started) * 1000)
     while not _import_lock.acquire(timeout=0.1):
         cancel()
     token = cancellation.set(cancel)
@@ -194,7 +208,10 @@ def _publish_asset(session, body, identity, content, published, filename, type, 
         cancel()
         content.rename(published)
         owns_directory = True
+        started = perf_counter()
         files = inventory(FILES_DIR, identity)
+        logger.info("upload asset_id=%s stage=file_inventory files=%s duration_ms=%.2f", identity, len(files), (perf_counter() - started) * 1000)
+        registration_started = perf_counter()
         original_name = (filename or "").replace("\\", "/").rsplit("/", 1)[-1][:255] or None
         asset = Asset(id=identity, original_name=original_name, name=body.name, source=body.source,
                       coordinate_description=coordinate_description.strip() or ("WGS84，经纬度；高程单位：米" if type == "geojson" else ""),
@@ -202,7 +219,8 @@ def _publish_asset(session, body, identity, content, published, filename, type, 
                       file_count=len(files), uploaded_at=datetime.now(timezone.utc), status="active", error="")
         session.add(asset)
         session.flush()
-        ensure_initial_version(session, asset)
+        metadata = build_metadata(published, files, body.url.removeprefix(f'/data-files/{identity}/'), type)
+        ensure_initial_version(session, asset, metadata=metadata)
         cancel()
         if layer is not None:
             started = perf_counter()
@@ -218,8 +236,11 @@ def _publish_asset(session, body, identity, content, published, filename, type, 
             cancel()
             session.info["before_publish"]()
             session.commit()
+            logger.info("upload asset_id=%s stage=asset_register duration_ms=%.2f", identity, (perf_counter() - registration_started) * 1000)
             return result
-        return create_layer(body, session)
+        result = create_layer(body, session, asset=asset)
+        logger.info("upload asset_id=%s stage=asset_register duration_ms=%.2f", identity, (perf_counter() - registration_started) * 1000)
+        return result
     except Exception:
         try:
             if owns_directory and not session.info.get("upload_committed"):

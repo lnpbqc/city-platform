@@ -153,6 +153,7 @@ watch(() => props.backend, value => {
   }
 }, { immediate: true })
 watch(() => props.active, async active => {
+  controller?.setActive(active)
   if (!active) { temporal.pause(); return }
   await nextTick()
   controller?.resume()
@@ -220,6 +221,7 @@ async function syncLayers(prepared: MapLayer[] = []) {
 watch(() => JSON.stringify(draft.value.layers), () => { if (!restoringWorkspace) void syncLayers() })
 function ready(value: MapController) {
   controller = value
+  controller.setActive(props.active)
   basemapController.value = value
   controller.initialize(demoRegion, localCamera ?? draft.value.camera)
   weather.resized()

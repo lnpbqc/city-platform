@@ -3,6 +3,7 @@ import os
 import shutil
 import stat
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 from zipfile import BadZipFile, ZipFile
 
 from fastapi import HTTPException, UploadFile
@@ -81,7 +82,7 @@ def validate_geojson(path: Path, *, point_only: bool = False, cancel=None):
         invalid(str(error))
 
 
-def extract_tiles(archive: Path, destination: Path, *, cancel=None):
+def extract_tiles(archive: Path | BinaryIO, destination: Path, *, cancel=None):
     try:
         with ZipFile(archive) as bundle:
             entries = bundle.infolist()

@@ -86,6 +86,7 @@ type Entry = { version: number; resource?: Resource; abort: AbortController; cle
   bounds?: { west: number; south: number; east: number; north: number } | null
   viewportVisible?: boolean
   viewportKey?: string
+  renderRequest?: Promise<void>
   tiles?: TileViewport; render?: RenderDescriptor | null; tileGroups?: Map<string, string>
   styles?: Map<string, MapViewportFeature['__display']>; sources?: Map<string, string[]>
 }
@@ -173,6 +174,8 @@ export function createMapController(
   let terrainEnabled = options.terrain ?? true
   const entries = new Map<MapLayer, Entry>()
   let alive = true
+  let active = true
+  let activityVersion = 0
   let boundaryVersion = 0
   let boundaryAbort: AbortController | undefined
   let boundary: GeoJsonDataSource | undefined
@@ -1742,6 +1745,7 @@ export function createMapController(
   }
 
   async function refreshViewport(layer: MapLayer, entry: Entry) {
+    if (!active || !entryCurrent(layer, entry) || !layer.visible) return
     if (layer.static === false) entry.render = null
     const request = { layer_id: layer.id, asset_id: layer.asset_id!, version: layer.asset_version!,
       ...(layer.campus ? { campus: layer.campus } : {}), bbox: viewportBounds(), meters_per_pixel: metersPerPixel(),
@@ -1755,7 +1759,7 @@ export function createMapController(
     entry.viewAbort = abort
     const version = (entry.viewVersion ?? 0) + 1
     entry.viewVersion = version
-    const current = () => entryCurrent(layer, entry) && entry.viewVersion === version && !abort.signal.aborted
+    const current = () => active && entryCurrent(layer, entry) && entry.viewVersion === version && !abort.signal.aborted
     let pending: GeoJsonDataSource | undefined
     try {
       layer.loadPhase = '正在读取当前视野'
@@ -1811,8 +1815,42 @@ export function createMapController(
   }
 
   function refreshViewports() {
+    if (!active) return
     for (const [layer, entry] of entries) if (entry.viewport && layer.attached && layer.visible) void refreshViewport(layer, entry)
     declutterPois()
+  }
+
+  async function pollRender(layer: MapLayer, entry: Entry, force = false) {
+    const activity = activityVersion
+    if (entry.renderRequest) {
+      if (!force) return
+      await entry.renderRequest
+    }
+    if (!active || activity !== activityVersion || !entryCurrent(layer, entry) || !layer.visible) return
+    const request = getRenderStatus(layer.asset_id!, layer.asset_version!, layer.category, entry.abort.signal).then(render => {
+      if (!active || activity !== activityVersion || !entryCurrent(layer, entry)) return
+      const changed = render?.key !== entry.render?.key || render?.status !== entry.render?.status || render?.url !== entry.render?.url
+      entry.render = render; layer.render = render
+      if (changed && layer.visible) void refreshViewport(layer, entry)
+    }).catch(() => { /* Keep the current viewport available during a service outage. */ })
+    entry.renderRequest = request
+    try { await request } finally { if (entry.renderRequest === request) entry.renderRequest = undefined }
+  }
+
+  function setActive(value: boolean) {
+    if (!alive || active === value) return
+    active = value
+    ++activityVersion
+    for (const [layer, entry] of entries) {
+      if (!entry.viewport) continue
+      if (!active) {
+        entry.viewAbort?.abort()
+        entry.viewportKey = undefined
+      } else if (layer.attached && layer.visible) {
+        if (layer.static !== false) void pollRender(layer, entry, true)
+        void refreshViewport(layer, entry)
+      }
+    }
   }
 
   async function load(layer: MapLayer) {
@@ -1854,15 +1892,7 @@ export function createMapController(
         && (url.startsWith('/data-files/') || url.startsWith('/samples/') || url.startsWith('/api/assets/'))) {
         entry.viewport = true
         if (layer.static !== false) {
-          const poll = setInterval(() => {
-            if (!current() || !layer.visible) return
-            void getRenderStatus(layer.asset_id!, layer.asset_version!, layer.category, entry.abort.signal).then(render => {
-              if (!current()) return
-              const changed = render?.key !== entry.render?.key || render?.status !== entry.render?.status || render?.url !== entry.render?.url
-              entry.render = render; layer.render = render
-              if (changed && layer.visible) void refreshViewport(layer, entry)
-            }).catch(() => { /* The existing viewport remains available during a service outage. */ })
-          }, 5000)
+          const poll = setInterval(() => { void pollRender(layer, entry) }, 5000)
           entry.cleanup.push(() => clearInterval(poll))
         }
         await refreshViewport(layer, entry)
@@ -2270,6 +2300,7 @@ export function createMapController(
     viewer.destroy()
   }
   return {
+    setActive,
     resume() {
       if (alive) {
         viewer.resize()

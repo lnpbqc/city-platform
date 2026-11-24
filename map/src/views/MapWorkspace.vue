@@ -482,6 +482,7 @@ function getController() {
 
 function onMapReady(value: MapController) {
   controller = value
+  controller.setActive(props.active)
   basemapController.value = value
   controller.initialize(selectedRegion.value, storedView?.camera)
   weather.resized()
@@ -553,6 +554,7 @@ watch(projectRegions, () => {
 watch(
   () => props.active,
   async (active) => {
+    controller?.setActive(active)
     if (active) {
       await nextTick()
       controller?.resume()

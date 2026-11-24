@@ -378,7 +378,7 @@ onBeforeUnmount(() => {
           <span>{{
             phase === "uploading"
               ? `正在传输 ${progress}%`
-              : "传输完成 100%，正在校验与发布"
+              : kind === "3dtiles" ? "传输完成 100%，服务器正在解压并登记" : "传输完成 100%，正在校验与发布"
           }}</span>
           <button type="button" @click="controller?.abort()">取消上传</button>
         </div>
@@ -390,14 +390,14 @@ onBeforeUnmount(() => {
           <span>{{
             busy
               ? phase === "validating"
-                ? "正在校验与发布…"
+                ? kind === "3dtiles" ? "正在解压并登记…" : "正在校验与发布…"
                 : "正在保存…"
               : "保存后留在管理页，可按需加入地图"
           }}</span
           ><button class="primary-button" type="submit" :disabled="busy || (mode === 'upload' && !limits)">
             <LoaderCircle v-if="busy" :size="16" class="spin" />{{
               busy
-                ? "正在保存"
+                ? phase === "validating" && kind === "3dtiles" ? "正在解压并登记…" : "正在保存"
                 : editing
                   ? "保存修改"
                   : mode === "upload"
