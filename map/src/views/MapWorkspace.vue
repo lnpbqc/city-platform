@@ -591,7 +591,7 @@ function changeLayer(layer: MapLayer, action: 'toggle' | 'load' | 'remove') {
   else if (action === 'load') {
     layer.map_attached = true
     const visible = layer.visible
-    void controller?.load(layer).then(() => { layer.visible = visible; controller?.appearance(layer); temporal.paint() })
+    void controller?.load(layer, { force: !!layer.error }).then(() => { layer.visible = visible; controller?.appearance(layer); temporal.paint() })
   } else { layer.visible = !layer.visible; controller?.appearance(layer) }
 }
 function setOpacity(layer: MapLayer, value: number) {

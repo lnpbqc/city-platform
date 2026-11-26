@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
   BillboardGraphics, CallbackProperty, Cartesian3 as Vector, Cartographic as Wgs84Cartographic, Color, EasingFunction, Ellipsoid, IntersectionTests, Resource,
-  Math as Wgs84Math, Matrix3, Matrix4 as RootMatrix, PerspectiveFrustum, Plane, Quaternion, Ray, Transforms,
+  Math as Wgs84Math, Matrix3, Matrix4 as RootMatrix, PerspectiveFrustum, Plane, PropertyBag, Quaternion, Ray, Transforms,
 } from 'cesium'
 
 const deferred = () => {
@@ -62,7 +62,10 @@ class GeoJsonDataSource {
     geoSource = source
     return geoRequest.promise
   }
-  entities = { values: [], contains: () => false }
+  entities = { values: [], contains: entity => this.entities.values.includes(entity),
+    add: entity => { this.entities.values.push(entity); return entity },
+    remove: entity => { const index = this.entities.values.indexOf(entity); if (index < 0) return false; this.entities.values.splice(index, 1); return true },
+    suspendEvents() {}, resumeEvents() {} }
 }
 class Cesium3DTileset {
   static fromUrl(source) {
@@ -75,6 +78,7 @@ class Cesium3DTileset {
   initialTilesLoaded = event()
   tileVisible = event()
   tileUnload = event()
+  tileLoad = event()
   boundingSphere = { center: { longitude: 113, latitude: 23, height: 0 }, radius: 500 }
   modelMatrix = { height: 5 }
   isDestroyed() {
@@ -287,6 +291,7 @@ mock.module('cesium', {
     ColorMaterialProperty,
     PolylineOutlineMaterialProperty: class { constructor(options) { Object.assign(this, options) } },
     ConstantProperty,
+    PropertyBag,
     BillboardGraphics,
     CallbackProperty,
     DistanceDisplayCondition: class { constructor(near, far) { Object.assign(this, { near, far }) } },
@@ -420,7 +425,7 @@ test('HTTP model loading leaves the entry phase and exposes failures without sec
   assert.equal(layer.status, 'ready')
   tileRequest = deferred()
   tileRequest.reject(new Error('模型入口不可用'))
-  await controller.load(layer)
+  await controller.load(layer, { force: true })
   assert.equal(layer.status, 'error')
   assert.match(layer.error, /模型入口不可用/)
   assert.match(layer.traceId, /^client-[0-9a-f-]{36}$/)
@@ -679,6 +684,9 @@ test('indexed local GeoJSON loads the viewport and preserves server object IDs',
 
 test('viewport refresh discards stale requests and selected POIs survive display filtering', async t => {
   const { controller, layer } = setup()
+  t.after(() => controller.destroy())
+  let bounds = { west: 112, south: 22, east: 113, north: 24 }
+  viewer.camera.computeViewRectangle = () => bounds
   Object.assign(layer, { id: 'poi', name: 'POI', category: 'POI', source: '', asset_id: 'asset', asset_version: '1',
     object_count: 10000, builtin: true, url: '/data-files/asset/data.geojson' })
   const stale = deferred()
@@ -696,8 +704,7 @@ test('viewport refresh discards stale requests and selected POIs survive display
   const [initialResource] = viewer.resources
   assert.ok(initialResource)
   controller.showSelectedPoi(layer.id, { object_id: 'initial', coordinates: [113, 23], asset: { asset_id: 'asset', version: '1' }, properties: {} })
-  const bounds = { west: 112, south: 22, east: 114, north: 24 }
-  viewer.camera.computeViewRectangle = () => bounds
+  bounds = { ...bounds, east: 114 }
   viewer.camera.moveEnd.fire()
   viewer.scene.morphComplete.fire()
   assert.equal(views, 2, 'a duplicate event must share the in-flight request')
@@ -708,7 +715,7 @@ test('viewport refresh discards stale requests and selected POIs survive display
   stale.resolve(response('stale'))
   await flush()
   assert.equal(geoSource.features[0].id, 'latest')
-  assert.ok(!viewer.resources.has(initialResource), 'replace the previous layer once the new one is ready')
+  assert.ok(viewer.resources.has(initialResource), 'update the existing data source once the new view is ready')
   viewer.camera.moveEnd.fire()
   assert.equal(views, 3, 'a completed viewport stays current')
   assert.ok(viewer.entities.values.some(entity => entity.id === 'selected-poi-initial'))
@@ -717,8 +724,9 @@ test('viewport refresh discards stale requests and selected POIs survive display
   controller.destroy()
 })
 
-test('POI markers avoid overlap across layers using server weights', async t => {
+test('POI markers preserve visible icons across layers and selected points take priority', async t => {
   const { controller, layer } = setup()
+  t.after(() => controller.destroy())
   Object.assign(layer, { id: 'low', name: 'POI', category: 'POI', source: '', asset_id: 'asset', asset_version: '1',
     object_count: 10000, builtin: true, url: '/data-files/asset/data.geojson' })
   const other = { ...layer, id: 'high', attached: false }
@@ -740,6 +748,9 @@ test('POI markers avoid overlap across layers using server weights', async t => 
   })
   await controller.load(layer)
   await controller.load(other)
+  assert.equal(resources[0].entities.values[0].show, true)
+  assert.equal(resources[1].entities.values[0].show, false)
+  controller.highlightObjects(other.id, [other.id], other.id)
   assert.equal(resources[0].entities.values[0].show, false)
   assert.equal(resources[1].entities.values[0].show, true)
   controller.remove(other)
@@ -1075,7 +1086,7 @@ test('tiles describe missing origins and missing terrain while preserving the of
   const next = new Cesium3DTileset()
   next.root = { transform: RootMatrix.fromTranslation(Vector.fromDegrees(113.570902, 23.310314, 55)) }
   tileRequest.resolve(next)
-  await controller.load(layer)
+  await controller.load(layer, { force: true })
   await flush()
   assert.match(layer.tilesTerrainNotice, /地形服务不可用/)
   assert.equal(next.modelMatrix.height, 2)
@@ -1740,12 +1751,12 @@ test('removing during asynchronous collection insertion removes the late resourc
   controller.destroy()
 })
 
-test('reloading discards an older tileset result and destroys it', async () => {
+test('explicit reloading discards an older tileset result and destroys it', async () => {
   const { controller, layer } = setup('3dtiles')
   const oldRequest = tileRequest
   const oldLoad = controller.load(layer)
   tileRequest = deferred()
-  const newLoad = controller.load(layer)
+  const newLoad = controller.load(layer, { force: true })
   const oldTile = new Cesium3DTileset()
   const newTile = new Cesium3DTileset()
   oldRequest.resolve(oldTile)
@@ -1788,6 +1799,333 @@ test('region navigation uses the selected target and preserves loaded layers', a
   assert.equal(layer.status, 'ready')
   assert.equal(viewer.resources.size, 1)
   controller.destroy()
+})
+
+test('empty controllers and whole-file GeoJSON do not start a cache eviction timer', async t => {
+  const intervals = []
+  const original = globalThis.setInterval
+  t.mock.method(globalThis, 'setInterval', (callback, milliseconds, ...args) => {
+    intervals.push(milliseconds)
+    return original(callback, milliseconds, ...args)
+  })
+  const { controller, layer } = setup()
+  t.after(() => controller.destroy())
+  assert.ok(!intervals.includes(15000))
+  geoRequest.resolve(new GeoJsonDataSource())
+  await controller.load(layer)
+  assert.ok(!intervals.includes(15000))
+})
+
+test('static GeoJSON shares pending loads and preserves its source identity', async t => {
+  const { controller, layer } = setup()
+  t.after(() => controller.destroy())
+  let creates = 0
+  t.mock.method(GeoJsonDataSource, 'load', () => { creates++; return geoRequest.promise })
+  const first = controller.load(layer)
+  const second = controller.load(layer)
+  const source = new GeoJsonDataSource()
+  geoRequest.resolve(source)
+  await Promise.all([first, second])
+  await controller.load(layer)
+  assert.equal(creates, 1)
+  assert.ok(viewer.resources.has(source))
+  await controller.load(layer, { force: true })
+  assert.equal(creates, 2)
+})
+
+test('static GeoJSON source changes isolate pending results from another region', async t => {
+  const { controller, layer } = setup()
+  t.after(() => controller.destroy())
+  layer.campus = 'university-town'
+  const oldRequest = geoRequest
+  const first = controller.load(layer)
+  await flush()
+  geoRequest = deferred()
+  layer.campus = 'huangpu'
+  const second = controller.load(layer)
+  const current = new GeoJsonDataSource(), stale = new GeoJsonDataSource()
+  geoRequest.resolve(current)
+  await second
+  oldRequest.resolve(stale)
+  await first
+  assert.deepEqual([...viewer.resources], [current])
+})
+
+test('static viewport keeps POI and geometry entities during small camera moves', async t => {
+  const { controller, layer } = setup()
+  t.after(() => controller.destroy())
+  Object.assign(layer, { id: 'places', asset_id: 'asset', asset_version: '1', object_count: 2,
+    url: '/data-files/asset/data.geojson', category: 'POI' })
+  let box = { west: 0, south: 0, east: 4, north: 4 }
+  viewer.camera.computeViewRectangle = () => box
+  const requests = [], batches = []
+  const feature = (id, geometry, properties = {}) => ({ type: 'Feature', id, geometry, properties,
+    __object: { object_id: id, feature_index: 0, asset: { asset_id: 'asset', version: '1' }, weight: 0 } })
+  const data = { type: 'FeatureCollection', truncated: false, features: [
+    feature('poi', { type: 'Point', coordinates: [2, 2] }, { name: '测试学校', amenity: 'school' }),
+    feature('area', { type: 'Polygon', coordinates: [[[1, 1], [2, 1], [2, 2], [1, 1]]] })] }
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === '/api/map/viewport') { requests.push(JSON.parse(options.body)); return Response.json(data) }
+    if (url.includes('/render?')) return Response.json(null)
+    return Response.json({ status: 'ready', entry_url: layer.url })
+  })
+  t.mock.method(GeoJsonDataSource, 'load', async data => {
+    batches.push(data.features.map(f => f.id))
+    const source = new GeoJsonDataSource()
+    source.entities.values = data.features.map(f => ({ id: f.id, polygon: f.id === 'area' ? {} : undefined,
+      properties: { getValue: () => f.properties } }))
+    return source
+  })
+  await controller.load(layer)
+  const source = [...viewer.resources][0], entities = [...source.entities.values]
+  box = { ...box, west: .2, east: 4.2 }
+  viewer.camera.positionCartographic.height *= 1.1
+  viewer.camera.moveEnd.fire()
+  await flush()
+  assert.equal(requests.length, 1)
+  assert.deepEqual(requests[0].bbox, [-1, -1, 5, 5])
+  assert.equal(requests[0].width, 1200)
+  assert.equal(requests[0].height, 900)
+  assert.equal(batches.length, 1)
+  assert.deepEqual(source.entities.values, entities)
+})
+
+const cachedFeature = (id, x = 2, geometry = { type: 'Point', coordinates: [x, 2] }, properties = {}) => ({
+  type: 'Feature', id, geometry, properties,
+  __object: { object_id: id, feature_index: 0, asset: { asset_id: 'asset', version: '1' }, weight: 0 },
+})
+function staticViewport(t, features = [cachedFeature('old')]) {
+  const { controller, layer } = setup()
+  t.after(() => controller.destroy())
+  Object.assign(layer, { id: 'cached', asset_id: 'asset', asset_version: '1', object_count: features.length,
+    url: '/data-files/asset/data.geojson' })
+  const state = { box: { west: 0, south: 0, east: 4, north: 4 },
+    data: { type: 'FeatureCollection', features, truncated: false }, requests: [], batches: [], gate: undefined, fail: false }
+  viewer.camera.computeViewRectangle = () => state.box
+  viewer.scene.cartesianToCanvasCoordinates = point => ({ x: 200 + point.longitude * 10, y: 200 })
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === '/api/map/viewport') {
+      state.requests.push(JSON.parse(options.body))
+      if (state.fail) throw Error('offline')
+      if (state.gate) return state.gate.promise
+      return Response.json(state.data)
+    }
+    if (url.includes('/render?')) return Response.json(null)
+    return Response.json({ status: 'ready', entry_url: layer.url })
+  })
+  t.mock.method(GeoJsonDataSource, 'load', async data => {
+    state.batches.push(data.features.map(f => f.id))
+    const source = new GeoJsonDataSource()
+    source.entities.values = data.features.map(f => ({ id: f.id,
+      polygon: f.geometry.type.includes('Polygon') ? {} : undefined,
+      polyline: f.geometry.type.includes('LineString') ? {} : undefined,
+      billboard: f.properties.amenity ? {} : undefined,
+      position: new ConstantProperty({ longitude: f.geometry.coordinates?.[0], latitude: f.geometry.coordinates?.[1] }),
+      properties: new PropertyBag(f.properties) }))
+    return source
+  })
+  return { controller, layer, state, move: async (west, east = west + 4) => {
+    state.box = { ...state.box, west, east }; viewer.camera.moveEnd.fire(); await flush()
+  } }
+}
+
+test('cached viewport updates properties in place and prepares only changed or new geometries', async t => {
+  const features = [cachedFeature('place', 2, undefined, { name: '原学校', amenity: 'school' }),
+    cachedFeature('line', 2, { type: 'MultiLineString', coordinates: [[[1, 1], [2, 2]]] })]
+  const { controller, layer, state, move } = staticViewport(t, features)
+  await controller.load(layer)
+  const source = [...viewer.resources][0], place = source.entities.values[0], line = source.entities.values[1]
+  state.data.features = [{ ...features[0], properties: { name: '新学校', amenity: 'school' } }, features[1], cachedFeature('new', 6)]
+  await move(3)
+  assert.ok(viewer.resources.has(source))
+  assert.equal(source.entities.values.find(e => e.id === 'place'), place)
+  assert.equal(source.entities.values.find(e => e.id === 'line'), line)
+  assert.equal(place.properties.getValue().name, '新学校')
+  assert.equal(place.label.text.getValue(), '新学校')
+  assert.deepEqual(state.batches, [['place', 'line'], ['new']])
+  state.data.features[1] = { ...features[1], geometry: { type: 'MultiLineString', coordinates: [[[1, 1], [2, 3]]] } }
+  await move(7)
+  assert.notEqual(source.entities.values.find(e => e.id === 'line'), line)
+  assert.deepEqual(state.batches.at(-1), ['line'])
+})
+
+test('cached viewport scale hysteresis also holds for truncated snapshots and caps request dimensions', async t => {
+  const { controller, layer, state, move } = staticViewport(t)
+  state.data.truncated = true
+  viewer.scene.canvas.clientWidth = 16000
+  await controller.load(layer)
+  const first = state.requests[0]
+  viewer.camera.positionCartographic.height *= 1.19
+  await move(.2)
+  assert.equal(state.requests.length, 1)
+  assert.equal(first.width, 16384)
+  viewer.camera.positionCartographic.height *= 1.02
+  await move(.3)
+  assert.equal(state.requests.length, 2)
+  assert.notEqual(state.requests[1].meters_per_pixel, first.meters_per_pixel)
+  assert.equal(state.batches.length, 1)
+  assert.match(layer.loadPhase, /放大/)
+})
+
+test('cached viewport releases outside entities after 120 seconds and resets time on return', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const { controller, layer, state, move } = staticViewport(t)
+  await controller.load(layer)
+  const source = [...viewer.resources][0], old = source.entities.values[0]
+  state.data.features = [cachedFeature('far', 22)]
+  await move(20)
+  frameTime = 110000
+  t.mock.timers.tick(15000)
+  assert.ok(source.entities.values.includes(old))
+  state.data.features = [cachedFeature('old')]
+  await move(0)
+  frameTime = 220000
+  t.mock.timers.tick(15000)
+  assert.ok(source.entities.values.includes(old), 'returning restarts the lifetime')
+  state.data.features = [cachedFeature('far', 22)]
+  await move(20)
+  frameTime = 339999
+  t.mock.timers.tick(15000)
+  assert.ok(source.entities.values.includes(old))
+  frameTime = 340000
+  t.mock.timers.tick(15000)
+  assert.ok(!source.entities.values.includes(old))
+  assert.ok(source.entities.values.some(e => e.id === 'far'))
+  const render = t.mock.method(viewer.scene, 'requestRender')
+  t.mock.timers.tick(15000)
+  assert.equal(render.mock.callCount(), 0, 'idle cleanup does not request a frame')
+  controller.destroy()
+  const count = state.requests.length
+  frameTime = 999999
+  t.mock.timers.tick(150000)
+  assert.equal(state.requests.length, count)
+})
+
+test('cached viewport protects current entities on resume and invalidates coverage after expiry', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const { controller, layer, state, move } = staticViewport(t)
+  await controller.load(layer)
+  const source = [...viewer.resources][0], old = source.entities.values[0]
+  state.data.features = [cachedFeature('far', 22)]
+  await move(20)
+  controller.setActive(false)
+  frameTime = 130000
+  t.mock.timers.tick(15000)
+  assert.ok(source.entities.values.includes(old))
+  state.box = { west: 0, south: 0, east: 4, north: 4 }
+  state.data.features = [cachedFeature('old')]
+  controller.setActive(true)
+  await flush()
+  assert.ok(source.entities.values.includes(old))
+  state.data.features = []
+  await move(20)
+  frameTime = 250000
+  t.mock.timers.tick(15000)
+  assert.ok(!source.entities.values.includes(old))
+  state.data.features = [cachedFeature('old')]
+  await move(0)
+  assert.ok(source.entities.values.some(e => e.id === 'old' && e !== old))
+})
+
+for (const budget of ['objects', 'vertices', 'bytes']) test(`cached viewport respects the ${budget} budget and keeps visible old objects`, async t => {
+  const { controller, layer, state, move } = staticViewport(t)
+  await controller.load(layer)
+  const source = [...viewer.resources][0], old = source.entities.values[0]
+  state.data.features = budget === 'objects' ? Array.from({ length: 2001 }, (_, i) => cachedFeature(`new-${i}`))
+    : [budget === 'vertices' ? cachedFeature('huge', 2, { type: 'MultiPoint', coordinates: Array.from({ length: 100001 }, () => [2, 2]) })
+      : cachedFeature('huge', 2, undefined, { text: 'x'.repeat(10 * 1024 ** 2) })]
+  await move(1.2)
+  assert.ok(source.entities.values.includes(old))
+  assert.ok(source.entities.values.length <= 2000)
+  assert.match(layer.loadPhase, /放大/)
+  if (budget !== 'objects') assert.equal(source.entities.values.length, 1)
+  const views = state.requests.length
+  await move(1.3)
+  assert.equal(state.requests.length, views)
+  state.data.features = [cachedFeature('far', 22)]
+  await move(20)
+  assert.ok(source.entities.values.some(e => e.id === 'far'))
+})
+
+test('cached viewport preserves current data on failure and ignores late responses', async t => {
+  const { controller, layer, state, move } = staticViewport(t)
+  await controller.load(layer)
+  const source = [...viewer.resources][0], old = source.entities.values[0]
+  state.fail = true
+  await move(10)
+  assert.ok(source.entities.values.includes(old))
+  assert.equal(layer.status, 'ready')
+  assert.ok(layer.error)
+  state.fail = false
+  const gate = state.gate = deferred()
+  await move(10)
+  state.gate = undefined
+  state.data.features = [cachedFeature('latest', 22)]
+  await move(20)
+  gate.resolve(Response.json({ type: 'FeatureCollection', truncated: false, features: [cachedFeature('late', 12)] }))
+  await flush()
+  assert.ok(source.entities.values.some(e => e.id === 'latest'))
+  assert.ok(!source.entities.values.some(e => e.id === 'late'))
+})
+
+test('cached viewport cache hits discard an out-of-range pending response', async t => {
+  const { controller, layer, state, move } = staticViewport(t)
+  await controller.load(layer)
+  const source = [...viewer.resources][0]
+  const gate = state.gate = deferred()
+  await move(20)
+  await move(0)
+  gate.resolve(Response.json({ type: 'FeatureCollection', truncated: false, features: [cachedFeature('late', 22)] }))
+  await flush()
+  assert.equal(state.requests.length, 2)
+  assert.ok(!source.entities.values.some(e => e.id === 'late'))
+  assert.equal(state.batches.length, 1)
+})
+
+test('cached viewport expiry cannot be undone by a pending terrain preparation', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const { controller, layer, state, move } = staticViewport(t)
+  await controller.load(layer)
+  const source = [...viewer.resources][0], old = source.entities.values[0]
+  terrainGate = deferred()
+  state.data.features = [cachedFeature('building', 22,
+    { type: 'Polygon', coordinates: [[[22, 1], [23, 1], [23, 2], [22, 1]]] }, { map_extrude_height_m: 20 })]
+  await move(20)
+  await terrainStarted.promise
+  frameTime = 120000
+  t.mock.timers.tick(15000)
+  assert.ok(!source.entities.values.includes(old))
+  terrainGate.resolve()
+  await flush()
+  assert.ok(!source.entities.values.includes(old))
+})
+
+test('cached viewport uses the same stable scale for PMTiles and restores cached content across pages', async t => {
+  const { controller, layer, state, move } = staticViewport(t)
+  const original = globalThis.Worker
+  t.after(() => { globalThis.Worker = original })
+  const views = []
+  globalThis.Worker = class {
+    postMessage(message) {
+      if (message.cancel !== undefined) return
+      views.push(message.view)
+      queueMicrotask(() => this.onmessage?.({ data: { id: message.id, data: state.data } }))
+    }
+    terminate() {}
+  }
+  layer.render = { status: 'succeeded', key: 'ready', recipe: 'geojson-v5', url: '/test.pmtiles' }
+  await controller.load(layer)
+  const scale = views[0].meters_per_pixel
+  viewer.camera.positionCartographic.height *= 1.1
+  await move(3)
+  assert.equal(views[1].meters_per_pixel, scale)
+  assert.equal(state.batches.length, 1)
+  controller.setActive(false)
+  controller.setActive(true)
+  await flush()
+  // The render-status response changes the source to viewport mode, while retaining entities.
+  assert.equal(state.batches.length, 1)
+  assert.equal(viewer.resources.size, 1)
 })
 
 const boundaryData = (id) => ({
@@ -2019,6 +2357,7 @@ test('campus sample targets clear administrative outlines without requesting cam
 
 test('asset version loading uses the pinned entry and leaves unavailable versions traceable', async (t) => {
   const { controller, layer } = setup()
+  t.after(() => controller.destroy())
   Object.assign(layer, { asset_id: 'asset-one', asset_version: '1.0.0', url: '/stale' })
   const requests = []
   t.mock.method(globalThis, 'fetch', async url => {
@@ -2033,7 +2372,7 @@ test('asset version loading uses the pinned entry and leaves unavailable version
   assert.equal(geoSource.type, 'FeatureCollection')
   assert.equal(layer.progress, 100)
   t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ code: 'ASSET_VERSION_NOT_FOUND', message: '版本不存在', trace_id: 'version-trace' }), { status: 404 }))
-  await controller.load(layer)
+  await controller.load(layer, { force: true })
   assert.equal(layer.status, 'error')
   assert.equal(layer.traceId, 'version-trace')
   assert.match(layer.error, /ASSET_VERSION_NOT_FOUND/)
@@ -2052,6 +2391,12 @@ test('tiles report pending work and complete only after visible content; late ev
   assert.equal(layer.progress, null)
   resource.initialTilesLoaded.fire()
   assert.equal(layer.status, 'ready')
+  resource.loadProgress.fire(2, 1)
+  assert.equal(layer.status, 'ready')
+  assert.equal(layer.progress, 100)
+  assert.match(layer.loadPhase, /补充细节/)
+  resource.loadProgress.fire(0, 0)
+  assert.equal(layer.progress, 100)
   controller.remove(layer)
   resource.loadProgress.fire(1, 1)
   resource.initialTilesLoaded.fire()
@@ -2059,6 +2404,168 @@ test('tiles report pending work and complete only after visible content; late ev
   assert.equal(resource.destroyed, true)
   controller.destroy()
 })
+
+test('same tileset source shares pending loads and preserves the loaded model across navigation', async t => {
+  const { controller, layer } = setup('3dtiles')
+  t.after(() => controller.destroy())
+  let creates = 0
+  t.mock.method(Cesium3DTileset, 'fromUrl', async (_url, options) => {
+    creates++
+    assert.equal(options.cacheBytes, 1024 ** 3)
+    assert.equal(options.cullRequestsWhileMoving, false)
+    return tileRequest.promise
+  })
+  const first = controller.load(layer)
+  const second = controller.load(layer)
+  const resource = new Cesium3DTileset()
+  tileRequest.resolve(resource)
+  await Promise.all([first, second])
+  resource.initialTilesLoaded.fire()
+  viewer.camera.moveEnd.fire()
+  controller.setActive(false)
+  assert.equal(viewer.useDefaultRenderLoop, false)
+  controller.setActive(true)
+  assert.equal(viewer.useDefaultRenderLoop, true)
+  await controller.load(layer)
+  assert.equal(creates, 1)
+  assert.ok(viewer.resources.has(resource))
+  resource.tileFailed.fire({ message: 'one tile unavailable' })
+  assert.equal(layer.status, 'ready')
+  assert.match(layer.error, /部分/)
+  await controller.load(layer)
+  assert.equal(creates, 1)
+})
+
+test('a source change during tile loading cannot relabel an old instance as the new source', async t => {
+  const { controller, layer } = setup('3dtiles')
+  t.after(() => controller.destroy())
+  const first = controller.load(layer)
+  layer.url = '/updated/tileset.json'
+  const old = new Cesium3DTileset()
+  tileRequest.resolve(old)
+  await first
+  tileRequest = deferred()
+  const fresh = new Cesium3DTileset()
+  tileRequest.resolve(fresh)
+  await controller.load(layer)
+  assert.ok(old.destroyed)
+  assert.equal(tileSource, '/updated/tileset.json')
+  assert.ok(viewer.resources.has(fresh))
+})
+
+test('tiles cache budgets rebalance without recreating models and revisions invalidate reuse', async t => {
+  const { controller, layer } = setup('3dtiles')
+  t.after(() => controller.destroy())
+  const models = []
+  t.mock.method(Cesium3DTileset, 'fromUrl', async () => { const model = new Cesium3DTileset(); models.push(model); return model })
+  await controller.load(layer)
+  const second = { ...layer, id: 'second', url: '/second' }
+  const third = { ...layer, id: 'third', url: '/third' }
+  await controller.load(second)
+  await controller.load(third)
+  assert.equal(models.length, 3)
+  assert.equal(models[0].cacheBytes, Math.floor(2 * 1024 ** 3 / 3))
+  controller.remove(third)
+  assert.equal(models[0].cacheBytes, 1024 ** 3)
+  layer.tiles_revision = 2
+  await controller.load(layer)
+  assert.equal(models.length, 4)
+  assert.equal(models[0].destroyed, true)
+  assert.equal(models[1].destroyed, false)
+})
+
+for (const mode of ['complete', 'truncated', 'mixed', 'budget', 'stale', 'failure']) {
+  test(`buildings reuse entities and terrain across view changes (${mode})`, async t => {
+    const { controller, layer } = setup()
+    t.after(() => controller.destroy())
+    Object.assign(layer, { id: 'buildings', asset_id: 'asset', asset_version: '1', object_count: 20, url: '/data-files/asset/data.geojson' })
+    let box = { west: 0, south: 0, east: 4, north: 4 }
+    viewer.camera.computeViewRectangle = () => box
+    const building = (id, x = 3.5) => ({ type: 'Feature', id,
+      geometry: { type: 'Polygon', coordinates: [[[x, 1], [x + .01, 1], [x + .01, 1.01], [x, 1.01], [x, 1]]] },
+      properties: { map_extrude_height_m: 20 },
+      __object: { object_id: id, feature_index: 0, asset: { asset_id: 'asset', version: '1' }, weight: 0 } })
+    let views = 0, more = false
+    const batches = []
+    const data = () => ({ type: 'FeatureCollection', buildings_only: mode !== 'mixed', truncated: mode === 'truncated',
+      features: mode === 'budget' ? Array.from({ length: 2001 }, (_, index) => building(`${more ? 'new' : 'building'}-${index}`, more ? 8 : 3.5))
+        : [building('building-a'), ...(more ? [building('building-b', 5.5)] : []),
+          ...(mode === 'mixed' ? [{ ...building('ordinary'), properties: {} }] : [])] })
+    t.mock.method(globalThis, 'fetch', async url => {
+      if (url === '/api/map/viewport') { views++; return Response.json(data()) }
+      if (url.includes('/render?')) return Response.json(null)
+      return Response.json({ status: 'ready', entry_url: layer.url })
+    })
+    t.mock.method(GeoJsonDataSource, 'load', async data => {
+      batches.push(data.features.map(feature => feature.id))
+      const source = new GeoJsonDataSource()
+      source.entities.values = data.features.map(feature => ({ id: feature.id, polygon: {}, properties: {
+        map_extrude_height_m: new ConstantProperty(feature.properties.map_extrude_height_m), getValue: () => feature.properties } }))
+      return source
+    })
+    await controller.load(layer)
+    const resource = [...viewer.resources][0]
+    const original = resource.entities.values.find(entity => entity.id === (mode === 'budget' ? 'building-0' : 'building-a'))
+    const initialViews = views, initialSamples = terrainSamples.length
+    if (mode === 'budget') {
+      assert.equal(resource.entities.values.length, 2000)
+      assert.match(layer.loadPhase, /放大/)
+      more = true
+      box = { ...box, west: 6, east: 10 }
+      viewer.camera.moveEnd.fire()
+      await flush()
+      assert.equal(resource.entities.values.length, 2000)
+      assert.ok(!resource.entities.values.includes(original))
+      assert.ok(resource.entities.values.some(entity => entity.id === 'new-0'))
+      return
+    }
+    if (mode === 'stale' || mode === 'failure') {
+      more = true
+      box = { ...box, west: 3, east: 7 }
+      if (mode === 'stale') { terrainGate = deferred(); terrainStarted = deferred() }
+      else terrainError = Error('new building sampling failed')
+      viewer.camera.moveEnd.fire()
+      if (mode === 'stale') {
+        await terrainStarted.promise
+        controller.setActive(false)
+        terrainGate.resolve()
+      }
+      await flush()
+      assert.ok(resource.entities.values.includes(original))
+      assert.ok(!resource.entities.values.some(entity => entity.id === 'building-b'))
+      terrainError = undefined
+      terrainGate = undefined
+      if (mode === 'stale') controller.setActive(true)
+      else viewer.camera.moveEnd.fire()
+      await flush()
+      assert.ok(resource.entities.values.includes(original))
+      assert.ok(resource.entities.values.some(entity => entity.id === 'building-b'))
+      return
+    }
+    box = { ...box, west: .2, east: 4.2 }
+    viewer.scene.canvas.clientWidth = 1000
+    viewer.camera.moveEnd.fire()
+    await flush()
+    assert.ok(resource.entities.values.includes(original))
+    assert.equal(terrainSamples.length, initialSamples)
+    assert.equal(views, initialViews)
+    assert.equal(batches.length, 1)
+    more = true
+    box = { ...box, west: 3, east: 7 }
+    viewer.camera.moveEnd.fire()
+    await flush()
+    assert.ok(viewer.resources.has(resource))
+    assert.ok(resource.entities.values.includes(original))
+    assert.equal(terrainSamples.length, initialSamples + 1)
+    assert.ok(batches.at(-1).includes('building-b'))
+    assert.ok(!batches.at(-1).includes('building-a'))
+    layer.visible = false
+    controller.appearance(layer)
+    assert.equal(resource.show, false)
+    controller.remove(layer)
+    assert.equal(viewer.resources.has(resource), false)
+  })
+}
 
 test('camera restore preserves 2D mode and north reset preserves position and pitch', () => {
   const readings = []
@@ -2426,7 +2933,7 @@ test('road ceiling changes reload the same viewport, abort older levels and igno
   stale.resolve(response('stale-level-three'))
   await flush()
   assert.equal(geoSource.features[0].id, 'latest')
-  assert.ok(!viewer.resources.has(initial))
+  assert.ok(viewer.resources.has(initial), 'the data source survives a display-level change')
   viewer.camera.moveEnd.fire()
   assert.equal(requests.length, 3, 'the current viewport and level remain deduplicated')
 })
@@ -2489,7 +2996,8 @@ test('grouped tile roads pick original segments using the fixed render key', asy
   hideBackground = true
   controller.setRoadMaxLevel(layer, 1)
   await flush()
-  assert.ok(!viewer.resources.has(data), 'filtered background is replaced')
+  assert.ok(viewer.resources.has(data), 'filtered background keeps its data source')
+  assert.equal(data.entities.values.length, 0, 'filtered roads leave the entity collection')
   assert.ok(viewer.resources.has(selectedResource), 'the exact original selected segment survives level filtering')
   layer.visible = false
   controller.appearance(layer)

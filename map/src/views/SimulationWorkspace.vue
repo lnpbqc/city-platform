@@ -194,7 +194,7 @@ async function syncLayers(prepared: MapLayer[] = []) {
   await Promise.all(states.filter(state => state.map_attached).map(async state => {
     const existing = mapLayers.value.find(layer => layer.id === state.layer_id && layer.asset_id === state.asset?.asset_id && layer.asset_version === state.asset?.version)
     if (existing) {
-      if (existing.status === 'error') await controller?.load(existing)
+      if (existing.status === 'error') await controller?.load(existing, { force: true })
       if (!alive || version !== layerVersion) return
       existing.visible = state.map_visible; existing.opacity = state.map_opacity; controller?.setRoadMaxLevel(existing, state.road_max_level ?? 2); existing.order = state.order
       if (existing.type === '3dtiles') {

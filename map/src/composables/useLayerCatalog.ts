@@ -114,10 +114,10 @@ export function useLayerCatalog(
       void flushState(key)
     }
   }
-  function loadResource(layer: MapLayer, visible: boolean) {
+  function loadResource(layer: MapLayer, visible: boolean, force = false) {
     const existing = loadingLayers.get(layer.id)
     if (layer.status === 'loading' && existing) return existing
-    const loading = Promise.resolve(getController()?.load(layer))
+    const loading = Promise.resolve(force ? getController()?.load(layer, { force: true }) : getController()?.load(layer))
     layer.visible = visible
     const finished: Promise<void> = loading.finally(() => {
       if (loadingLayers.get(layer.id) !== finished) return
@@ -148,8 +148,8 @@ export function useLayerCatalog(
     persistState(layer, stateFor(layer, true))
     const controller = getController()
     if (!controller) return
-    if (!layer.attached || layer.status === 'error' || layer.status === 'loading')
-      await loadResource(layer, true)
+    if (!layer.attached || layer.status === 'error' || layer.status === 'loading' || layer.error)
+      await loadResource(layer, true, !!layer.error)
     else controller.appearance(layer)
   }
   function removeFromMap(layer: MapLayer) {

@@ -59,7 +59,8 @@ function setup(options = {}) {
   let catalog
   const calls = { load: 0, remove: [], locate: 0, messages: [], appearances: [] }
   const controller = {
-    load(layer) {
+    load(layer, loadOptions) {
+      options.onLoad?.(layer, loadOptions)
       calls.load++
       if (options.removeDuringLoad) controller.remove(layer)
       layer.attached = true
@@ -581,6 +582,19 @@ test('visibility changed during resource loading is saved and reapplied after la
   assert.equal(layer.visible, false)
   assert.equal(calls.appearances.at(-1).visible, false)
   assert.equal(calls.load, 1)
+})
+
+test('a retained GeoJSON viewport error exposes an explicit forced retry', async t => {
+  records = [{ ...record, map_attached: true, map_visible: true }]
+  const requests = []
+  const { app, catalog } = setup({ onLoad: (_layer, options) => requests.push(options) })
+  t.after(() => app.unmount())
+  await flush()
+  const layer = catalog.layers.value.find(item => item.id === record.id)
+  layer.error = '视野数据加载失败'
+  assert.equal(layer.status, 'ready')
+  await catalog.joinLayer(layer)
+  assert.deepEqual(requests, [undefined, { force: true }])
 })
 
 test('hiding an attached failed layer updates visibility without implicitly retrying its load', async t => {

@@ -18,19 +18,44 @@ test('categories normalize Chinese and OSM tags and icons use distinct Lucide pi
   assert.match(decodeURIComponent(poiIcon('餐饮')), /<path/)
   assert.notEqual(poiIcon('餐饮'), poiIcon('医疗'))
 })
-test('full text boxes compete with icons and labels; alternate anchors are stable', () => {
+test('labels yield to icons and alternate anchors are stable', () => {
   const items = [item('main', 100, 100, '长名称', 10), item('other', 145, 100, '另一地点')]
   const result = layoutPois(items, new Map(), () => 60)
   assert.equal(result.find(i => i.id === 'main').labelVisible, true)
-  assert.equal(result.find(i => i.id === 'other').visible, false)
+  assert.equal(result.find(i => i.id === 'other').visible, true)
   const left = layoutPois([item('one', 100, 100)], new Map([['one', 'left']]), () => 50)
   assert.equal(left[0].anchor, 'left')
+})
+
+test('visible POIs keep priority and hidden icons need more clearance to return', () => {
+  const history = new Map([['old', { visible: true, labelVisible: true, anchor: 'left' }],
+    ['new', { visible: false, labelVisible: false, anchor: 'right' }]])
+  const candidates = x => [item('old', 100, 100, '甲', 0), item('new', x, 100, '乙', 100)]
+  let result = layoutPois(candidates(125), history)
+  assert.equal(result.find(i => i.id === 'old').visible, true)
+  assert.equal(result.find(i => i.id === 'new').visible, false)
+  result = layoutPois(candidates(133), history)
+  assert.equal(result.find(i => i.id === 'new').visible, true)
+  assert.equal(result.find(i => i.id === 'old').anchor, 'left')
 })
 test('explicit weight then semantic priority and stable ID choose colliding markers', () => {
   const items = [item('b', 10, 10, '乙', 0, 1), item('a', 10, 10, '甲', 0, 10)]
   assert.equal(layoutPois(items).find(i => i.visible).id, 'a')
   assert.deepEqual(layoutPois(items), layoutPois([...items].reverse()))
   assert.equal(layoutPois([items[1], item('weighted', 10, 10, '丙', 1)]).find(i => i.visible).id, 'weighted')
+})
+
+test('same-name POIs use a recovery gap and selected points override retained markers', () => {
+  const candidates = x => [item('old', 100, 100, '同名', 10), item('new', x, 100, '同名')]
+  const first = layoutPois(candidates(175))
+  const history = new Map(first.map(result => [result.id, result]))
+  assert.equal(layoutPois(candidates(185), history).find(result => result.id === 'new').visible, false)
+  assert.equal(layoutPois(candidates(189), history).find(result => result.id === 'new').visible, true)
+  const selected = candidates(100)
+  selected[1].selected = true
+  const result = layoutPois(selected, history)
+  assert.equal(result.find(item => item.id === 'new').visible, true)
+  assert.equal(result.find(item => item.id === 'old').visible, false)
 })
 test('duplicate names nearby are suppressed and a colliding label degrades to an icon', () => {
   const duplicate = layoutPois([item('a', 0, 0, '同名'), item('b', 70, 0, '同名')])

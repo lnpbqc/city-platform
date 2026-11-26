@@ -69,7 +69,7 @@ def test_tiles_zip_preserves_relative_paths(client, prefix):
     assert client.get(url.removesuffix("tileset.json") + "nested/content.glb").content == b"sample"
 
 
-def test_zip_reuses_upload_file_and_inventory(client, monkeypatch):
+def test_zip_reuses_upload_file_without_inventory(client, monkeypatch):
     from app.services import assets
     from app.models import Asset, AssetVersion
     scans = []
@@ -96,7 +96,7 @@ def test_zip_reuses_upload_file_and_inventory(client, monkeypatch):
     payload = {'tileset.json': json.dumps(TILESET), 'nested/data.glb': b'model'}
     response = upload(client, zip_data(payload), '3dtiles', 'model.zip')
     assert response.status_code == 201, response.text
-    assert len(scans) == 1
+    assert not scans
     assert streams[0].closed
     with SessionLocal() as session:
         asset = session.get(Asset, response.json()['asset_id'])

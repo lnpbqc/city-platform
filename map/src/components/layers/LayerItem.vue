@@ -110,8 +110,9 @@ function changeOpacity(event: Event) {
         }}</span
       >
       <span class="object-count">{{ objectCountLabel(layer) }}</span>
-      <button v-if="layer.status === 'error' || !layer.attached" :aria-label="`加载${layer.name}`" @click="emit('load')">{{ layer.status === 'error' ? '重试' : '加载' }}</button>
+      <button v-if="layer.status === 'error' || layer.error || !layer.attached" :aria-label="`加载${layer.name}`" @click="emit('load')">{{ layer.status === 'error' || layer.error ? '重试' : '加载' }}</button>
     </div>
+    <p v-if="layer.type === '3dtiles' && layer.status === 'ready' && layer.loadPhase?.startsWith('正在补充细节')" class="load-progress" role="status">{{ layer.loadPhase }}</p>
     </div>
     <div v-if="layer.status === 'loading'" class="load-progress" role="status">
       <progress :value="layer.progress ?? undefined" max="100" :aria-label="`${layer.name}加载进度`"></progress>

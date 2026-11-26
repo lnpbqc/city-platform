@@ -27,6 +27,7 @@ mock.module('../src/api/api.ts', {
       return Array.isArray(result) ? { items: result, total: result.length, page: query.page, page_size: query.page_size } : result
     },
     getStats: () => statsRequest(),
+    getStorageStats: async () => ({}),
     getAsset: (id) => detailRequest(id),
     deleteAsset: (id) => deleteRequest(id),
     reconcileAssets: () => scanRequest(),
@@ -226,14 +227,16 @@ test('manual scan reports discoveries and reloads asset inventory', async () => 
   app.unmount()
 })
 
-test('server pagination and filters reset page and update totals and overview', async () => {
+test('server pagination and filters reset page and totals without reloading the overview', async () => {
   const { app, assets } = setup()
   const queries = []
   listRequest = async (query) => {
     queries.push(query)
     return { items: [asset], total: 41, page: query.page, page_size: query.page_size }
   }
-  statsRequest = async () => ({ asset_count: 41, total_byte_size: 300 })
+  let statistics = 0
+  statsRequest = async () => { statistics++; return { asset_count: 41, total_byte_size: 300 } }
+  await assets.refreshStats()
   await assets.setPage(3)
   assert.equal(assets.page.value, 3)
   assert.equal(assets.total.value, 41)
@@ -242,6 +245,7 @@ test('server pagination and filters reset page and update totals and overview', 
   assert.deepEqual(assets.query.value, { q: '校区', type: 'geojson', sort: '-byte_size' })
   assert.deepEqual(queries.at(-1), { q: '校区', type: 'geojson', sort: '-byte_size', page: 1, page_size: 20 })
   assert.equal(assets.stats.value.asset_count, 41)
+  assert.equal(statistics, 1)
   app.unmount()
 })
 
@@ -264,23 +268,23 @@ test('deleting the last item on the last page returns to a valid page', async ()
   app.unmount()
 })
 
-test('stale page and statistics responses cannot replace a newer filter result', async () => {
+test('stale pages cannot replace newer filters and filtering keeps the global overview request', async () => {
   const { app, assets } = setup()
-  const first = deferred(), second = deferred(), firstStats = deferred(), secondStats = deferred()
+  const first = deferred(), second = deferred(), firstStats = deferred()
   let lists = 0, statistics = 0
   listRequest = () => (++lists === 1 ? first : second).promise
-  statsRequest = () => (++statistics === 1 ? firstStats : secondStats).promise
+  statsRequest = () => { statistics++; return firstStats.promise }
   const oldRun = assets.refresh()
   const newRun = assets.setQuery({ q: 'new' })
   second.resolve({ items: [{ ...asset, id: 'new' }], total: 1, page: 1, page_size: 20 })
-  secondStats.resolve({ asset_count: 1 })
   await newRun
+  assert.equal(statistics, 1)
   first.resolve({ items: [asset], total: 20, page: 1, page_size: 20 })
   firstStats.resolve({ asset_count: 20 })
   await oldRun
   assert.equal(assets.assets.value[0].id, 'new')
   assert.equal(assets.total.value, 1)
-  assert.equal(assets.stats.value.asset_count, 1)
+  assert.equal(assets.stats.value.asset_count, 20)
   app.unmount()
 })
 

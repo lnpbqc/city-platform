@@ -193,6 +193,12 @@ def road_features(session, body, windows, mpp, mask, *, explicit_only=False):
             yield feature
 
 
+def extruded_building(geometry_type, properties):
+    height = properties.get('map_extrude_height_m')
+    return (geometry_type in ('Polygon', 'MultiPolygon') and isinstance(height, (int, float))
+            and not isinstance(height, bool) and 0 < height <= 1000)
+
+
 def viewport(body: ViewportInput, session: Session):
     category = validate_reference(session,body)
     temporal = session.scalar(select(TimeSeriesSnapshot.asset_id).where(
@@ -204,10 +210,13 @@ def viewport(body: ViewportInput, session: Session):
     tolerance = max(span/body.width,(body.bbox[3]-body.bbox[1])/body.height)*.75
     truncated = False
     cells = {}
+    buildings_only, has_candidates = True, False
     for row in candidates(session, body.asset_id, body.version, windows, properties=True, endpoints=True):
+        has_candidates = True
+        properties = json.loads(row.properties)
+        buildings_only = buildings_only and extruded_building(row.geometry_type, properties)
         if row.geometry_type not in ('Point', 'MultiPoint'):
             continue
-        properties = json.loads(row.properties)
         kind = classify({'type': row.geometry_type}, properties)
         if not temporal and kind != 'poi':
             continue
@@ -252,7 +261,8 @@ def viewport(body: ViewportInput, session: Session):
         geometry = feature['geometry']
         if not geometry:
             continue
-        if feature.get('__display', {}).get('kind') not in ('road', 'poi', 'point'):
+        if (feature.get('__display', {}).get('kind') not in ('road', 'poi', 'point')
+                and not extruded_building(geometry['type'], feature['properties'])):
             clipped = shape(geometry).intersection(mask).simplify(tolerance,preserve_topology=True)
             if clipped.is_empty:
                 continue
@@ -269,7 +279,8 @@ def viewport(body: ViewportInput, session: Session):
         features.append(feature)
         vertex_count += amount
         byte_count += size
-    return {'type':'FeatureCollection','features':features,'truncated':truncated}
+    return {'type':'FeatureCollection','features':features,'truncated':truncated,
+            'buildings_only': buildings_only and has_candidates}
 
 
 def road_source_ids(session, body):

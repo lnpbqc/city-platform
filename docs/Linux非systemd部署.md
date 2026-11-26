@@ -346,7 +346,7 @@ MAP_STORAGE_DIR="$CITY_REPO/map_back/storage" python -m alembic upgrade head
 cd "$CITY_REPO/map"
 pnpm install --frozen-lockfile
 pnpm build
-supervisorctl -c "$CITY_DEPLOY_DIR/supervisord.conf" start city-tile city-backend
+supervisorctl -c "$CITY_DEPLOY_DIR/supervisord.conf" restart city-tile city-backend
 curl -fsS http://127.0.0.1:8000/api/health
 curl -fsS http://127.0.0.1:18744/health
 ```

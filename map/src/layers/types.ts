@@ -219,6 +219,7 @@ export interface MapViewportFeature {
   __display?: { kind?: DisplayKind; road_class?: string; road_rank?: number; poi_category?: string; priority?: number; name?: string }
 }
 export interface MapViewportResult {
+  buildings_only?: boolean
   type: 'FeatureCollection'
   features: MapViewportFeature[]
   truncated: boolean

@@ -17,6 +17,7 @@ import {
   ColorMaterialProperty,
   PolylineOutlineMaterialProperty,
   ConstantProperty,
+  PropertyBag,
   CallbackProperty,
   BillboardGraphics,
   ConstantPositionProperty,
@@ -59,9 +60,11 @@ import type { NetworkRecord, RunResult } from '../simulation/simulationTypes'
 import type { TimeSeriesRecord } from '../temporal/temporalTypes'
 import { temporalColor } from '../temporal/temporal.ts'
 import { createMarkerOcclusion } from './markerOcclusion.ts'
+import { tilesCacheSettings, tilesCacheBudget } from './tilesCache.ts'
+import { featureMeasure, coversBounds, expandBounds, intersectsBounds, type Bounds } from './buildingCache.ts'
 import { markerEyeOffset, circleMarkerImage } from './markerDepth.ts'
 import { poiCategory, poiIcon, poiName, pointStyle, roadLevel, roadDisplayLevel } from './poi.ts'
-import { layoutPois, type PoiAnchor } from './poiLayout.ts'
+import { layoutPois, type PoiPlacement } from './poiLayout.ts'
 import { calibrationFrame, calibrationMatrix } from './tilesCalibration.ts'
 import type { TilesCalibrationOffsets } from './tilesCalibrationTypes.ts'
 
@@ -73,22 +76,27 @@ type ModelPick = {
   marker?: Entity
   cancelMarker?: () => void
 }
-type Building = { polygon: PolygonGraphics; height: number }
+type Building = { polygon: PolygonGraphics; height: number; bounds?: Map<TerrainProvider, Promise<TerrainBounds>> }
 type BuildingPlacement = {
   items: Building[]
   // Terrain samples per provider, so switching back and forth does not request them again.
-  bounds: Map<TerrainProvider, Promise<TerrainBounds[]>>
   placed?: TerrainProvider
 }
 type Entry = { version: number; resource?: Resource; abort: AbortController; cleanup: (() => void)[]; objectIds?: string[]; temporal?: TimeSeriesRecord | null; buildings?: BuildingPlacement
   tilesPlacement?: { original: Matrix4; center: Cartographic | undefined; revision: number; aligned: boolean; sampling: boolean; terrainHeight?: number }
-  viewport?: boolean; viewAbort?: AbortController; viewVersion?: number; weights?: Map<string, number>
+  viewport?: boolean; viewAbort?: AbortController; viewVersion?: number; viewPending?: boolean; weights?: Map<string, number>
   bounds?: { west: number; south: number; east: number; north: number } | null
   viewportVisible?: boolean
   viewportKey?: string
   renderRequest?: Promise<void>
+  sourceKey?: string; loading?: Promise<void>; tilesReady?: boolean
+  diagnostic?: { generation: number; loaded: number; unloaded: number; last: number }
+  featureCache?: Map<string, CachedFeature>; coverage?: { bounds: Bounds; key: string; complete: boolean }; buildingsOnly?: boolean; featureUse?: number
   tiles?: TileViewport; render?: RenderDescriptor | null; tileGroups?: Map<string, string>
   styles?: Map<string, MapViewportFeature['__display']>; sources?: Map<string, string[]>
+}
+type CachedFeature = ReturnType<typeof featureMeasure> & {
+  feature: MapViewportFeature; entities: Entity[]; buildings: Building[]; used: number; outsideSince?: number
 }
 
 export interface MapPoint {
@@ -176,6 +184,24 @@ export function createMapController(
   let alive = true
   let active = true
   let activityVersion = 0
+  const tileCache = tilesCacheSettings(import.meta.env ?? {})
+  let tileGeneration = 0
+
+  const sourceKey = (layer: MapLayer) => JSON.stringify([layer.id, layer.type, layer.url, layer.asset_id, layer.asset_version, layer.tiles_revision ?? 0, layer.campus])
+  function rebalanceTiles() {
+    const models = [...entries.values()].map(entry => entry.resource).filter(resource => resource instanceof Cesium3DTileset)
+    const budget = tilesCacheBudget(tileCache, models.length)
+    for (const model of models) Object.assign(model, budget)
+  }
+  function diagnoseTiles(layer: MapLayer, entry: Entry, event: string, force = false) {
+    const diagnostic = entry.diagnostic
+    if (!diagnostic || !force && performance.now() - diagnostic.last < 10_000) return
+    diagnostic.last = performance.now()
+    console.debug('[3dtiles]', { layer: layer.id, event, generation: diagnostic.generation,
+      asset: layer.asset_id, version: layer.asset_version, revision: layer.tiles_revision ?? 0,
+      loaded: diagnostic.loaded, unloaded: diagnostic.unloaded,
+      bytes: (entry.resource as Cesium3DTileset | undefined)?.totalMemoryUsageInBytes ?? 0 })
+  }
   let boundaryVersion = 0
   let boundaryAbort: AbortController | undefined
   let boundary: GeoJsonDataSource | undefined
@@ -188,7 +214,9 @@ export function createMapController(
   let selectedOverlayObject: ObjectRecord | undefined
   let pickVersion = 0
   let roadPickAbort: AbortController | undefined
-  const poiAnchors = new Map<string, PoiAnchor>()
+  const poiHistory = new Map<string, PoiPlacement>()
+  let displayMpp: number | undefined
+  let releaseTimer: ReturnType<typeof setInterval> | undefined
   const labelCanvas = container.ownerDocument?.createElement('canvas')
   const labelContext = labelCanvas?.getContext?.('2d')
   if (labelContext) labelContext.font = '12px sans-serif'
@@ -627,13 +655,13 @@ export function createMapController(
           entity.show = false
           continue
         }
-        mpp ??= metersPerPixel()
+        mpp ??= stableMetersPerPixel()
         const style = pointStyle(properties, kind, mpp)
         if (!style.eligible) { entity.show = false; continue }
         if (!layer.attached || !layer.visible) { entity.show = false; continue }
         const position = entity.position?.getValue(viewer.clock.currentTime)
         const screen = position && viewer.scene.cartesianToCanvasCoordinates?.(position)
-        if (!screen) { entity.show = false; continue }
+        if (!screen || screen.x < 0 || screen.y < 0 || screen.x > viewer.scene.canvas.clientWidth || screen.y > viewer.scene.canvas.clientHeight) { entity.show = false; continue }
         const id = `${layer.id}:${entity.id}`
         const text = style.name
         candidates.push({ id, x: screen.x, y: screen.y, text, weight: entry.weights?.get(objectId) ?? pointWeight(properties),
@@ -642,7 +670,9 @@ export function createMapController(
       }
     }
     const cells = new Map<string, typeof candidates[number]>()
-    for (const candidate of [...candidates].sort((a, b) => b.weight - a.weight || b.priority - a.priority || a.id.localeCompare(b.id))) {
+    for (const candidate of [...candidates].sort((a, b) => Number(!!b.selected) - Number(!!a.selected)
+      || Number(!!poiHistory.get(b.id)?.visible) - Number(!!poiHistory.get(a.id)?.visible)
+      || b.weight - a.weight || b.priority - a.priority || a.id.localeCompare(b.id))) {
       const entity = entities.get(candidate.id)!
       const position = entity.position?.getValue(viewer.clock.currentTime)
       const coordinate = position && Cartographic.fromCartesian(position)
@@ -650,8 +680,10 @@ export function createMapController(
       if (!cells.has(cell) || candidate.selected) cells.set(cell, candidate)
       entity.show = false
     }
-    const layout = layoutPois([...cells.values()], poiAnchors, text => labelContext?.measureText(text).width ?? text.length * 12)
-    poiAnchors.clear()
+    const layout = layoutPois([...cells.values()], poiHistory, text => labelContext?.measureText(text).width ?? text.length * 12)
+    const present = new Set([...entries].flatMap(([layer, entry]) => entry.resource instanceof GeoJsonDataSource
+      ? entry.resource.entities.values.map(entity => `${layer.id}:${entity.id}`) : []))
+    for (const id of poiHistory.keys()) if (!present.has(id)) poiHistory.delete(id)
     for (const item of layout) {
       const entity = entities.get(item.id)!
       entity.show = item.visible
@@ -661,7 +693,7 @@ export function createMapController(
         entity.label.horizontalOrigin = new ConstantProperty(item.anchor === 'right' ? HorizontalOrigin.LEFT : item.anchor === 'left' ? HorizontalOrigin.RIGHT : HorizontalOrigin.CENTER)
         entity.label.verticalOrigin = new ConstantProperty(item.anchor === 'top' ? VerticalOrigin.BOTTOM : VerticalOrigin.CENTER)
       }
-      if (item.visible && item.labelVisible) poiAnchors.set(item.id, item.anchor)
+      poiHistory.set(item.id, item)
     }
     viewer.scene.requestRender()
   }
@@ -1444,18 +1476,17 @@ export function createMapController(
     while (current()) {
       const terrain = viewer.terrainProvider
       if (buildings.placed === terrain) return false
-      let sampling = buildings.bounds.get(terrain)
-      if (!sampling) {
-        sampling = sampleBuildingTerrain(
-          buildings.items.map((building) => building.polygon),
-          terrain,
-          viewer.clock.currentTime,
-        )
-        buildings.bounds.set(terrain, sampling)
-        // Failed samples are not cached; the next switch or reload samples again.
-        sampling.catch(() => { if (buildings.bounds.get(terrain) === sampling) buildings.bounds.delete(terrain) })
+      const missing = buildings.items.filter(item => !item.bounds?.has(terrain))
+      if (missing.length) {
+        const sampling = sampleBuildingTerrain(missing.map(item => item.polygon), terrain, viewer.clock.currentTime)
+        missing.forEach((building, index) => {
+          const result = sampling.then(bounds => bounds[index]!)
+          building.bounds ??= new Map()
+          building.bounds.set(terrain, result)
+          result.catch(() => { if (building.bounds?.get(terrain) === result) building.bounds.delete(terrain) })
+        })
       }
-      const bounds = await sampling
+      const bounds = await Promise.all(buildings.items.map(item => item.bounds!.get(terrain)!))
       if (!current()) return false
       if (viewer.terrainProvider !== terrain) continue
       for (const [index, { polygon, height }] of buildings.items.entries()) {
@@ -1607,19 +1638,22 @@ export function createMapController(
     viewer.scene.requestRender()
   }
 
-  function remove(layer: MapLayer) {
+  function remove(layer: MapLayer, reason = 'remove') {
     markerOcclusion.invalidate()
     if (tilesCalibration?.layer === layer) endTilesCalibration(true)
     if (selectedOverlayLayer === layer.id) clearSelectedOverlay()
     if (highlightLayerId === layer.id) { highlightObjects(null, []); onPick(null) }
     const entry = entries.get(layer)
     if (entry) {
+      diagnoseTiles(layer, entry, `destroy:${reason}`, true)
       entry.version++
       entry.abort.abort()
       entry.viewAbort?.abort()
       for (const cleanup of entry.cleanup) cleanup()
       if (entry.resource) disposeResource(entry.resource)
       entries.delete(layer)
+      for (const id of poiHistory.keys()) if (id.startsWith(`${layer.id}:`)) poiHistory.delete(id)
+      rebalanceTiles()
     }
     layer.attached = false
     layer.status = 'idle'
@@ -1634,7 +1668,7 @@ export function createMapController(
     if (alive) viewer.scene.requestRender()
   }
 
-  async function createGeoResource(layer: MapLayer, entry: Entry, data: unknown, current: () => boolean) {
+  async function createGeoResource(layer: MapLayer, entry: Entry, data: unknown, current: () => boolean, attach = true) {
     const styles = new Map((data as { features?: MapViewportFeature[] })?.features?.map(feature => [feature.id, feature.__display]) ?? [])
     if (!entry.viewport && data && typeof data === 'object' && 'features' in data) {
       const summary = { poi: 0, road: 0, point: 0, geometry: 0, empty: 0, normalized: 0 }
@@ -1709,20 +1743,22 @@ export function createMapController(
         }
       }
     }
-    entry.buildings = undefined
+    let placement: BuildingPlacement | undefined
     if (buildings.length) {
-      entry.buildings = { items: buildings, bounds: new Map() }
+      placement = { items: buildings }
       await basemapReady
       if (!current()) return
-      await placeBuildings(entry.buildings, current)
+      await placeBuildings(placement, current)
       if (!current()) return
     }
+    if (!attach) return { resource: pending, buildings: placement }
+    entry.buildings = placement
     await viewer.dataSources.add(pending)
     if (!current()) {
       if (alive) viewer.dataSources.remove(pending, true)
       return
     }
-    return pending
+    return { resource: pending, buildings: placement }
   }
 
   function viewportBounds(): [number, number, number, number] {
@@ -1744,12 +1780,47 @@ export function createMapController(
     return Math.max(0.01, 2 * viewer.camera.positionCartographic.height * Math.tan(fovy / 2) / Math.max(canvas.clientHeight, 1))
   }
 
+  function stableMetersPerPixel() {
+    const measured = metersPerPixel()
+    if (displayMpp === undefined || measured < displayMpp * .8 || measured > displayMpp * 1.2) displayMpp = measured
+    return displayMpp
+  }
+
+  function coverageKey(layer: MapLayer, entry: Entry, mpp: number) {
+    return JSON.stringify([sourceKey(layer), entry.render?.key, entry.render?.status, entry.render?.url,
+      layer.road_max_level ?? 2, entry.buildingsOnly ? null : mpp])
+  }
+
+  function trackOutside(entry: Entry, protection: Bounds) {
+    const now = performance.now()
+    for (const item of entry.featureCache?.values() ?? []) {
+      if (intersectsBounds(item.bounds, protection)) item.outsideSince = undefined
+      else item.outsideSince ??= now
+    }
+  }
+
   async function refreshViewport(layer: MapLayer, entry: Entry) {
-    if (!active || !entryCurrent(layer, entry) || !layer.visible) return
+    if (!active || !entryCurrent(layer, entry) || (entry.sourceKey && entry.sourceKey !== sourceKey(layer)) || !layer.visible) return
+    const visibleBounds = viewportBounds()
+    const protection = expandBounds(visibleBounds)
+    const mpp = layer.static === false ? metersPerPixel() : stableMetersPerPixel()
+    trackOutside(entry, protection)
+    const cachedKey = coverageKey(layer, entry, mpp)
+    if (layer.static !== false && entry.coverage?.key === cachedKey && coversBounds(entry.coverage.bounds, visibleBounds)) {
+      if (entry.viewPending) {
+        entry.viewAbort?.abort()
+        entry.viewVersion = (entry.viewVersion ?? 0) + 1
+        entry.viewPending = false
+        entry.viewportKey = undefined
+        layer.loadPhase = entry.coverage.complete ? '当前视野已就绪' : '当前视野较密，请放大地图查看更多'
+      }
+      return
+    }
     if (layer.static === false) entry.render = null
     const request = { layer_id: layer.id, asset_id: layer.asset_id!, version: layer.asset_version!,
-      ...(layer.campus ? { campus: layer.campus } : {}), bbox: viewportBounds(), meters_per_pixel: metersPerPixel(),
-      width: Math.max(1, viewer.scene.canvas.clientWidth), height: Math.max(1, viewer.scene.canvas.clientHeight),
+      ...(layer.campus ? { campus: layer.campus } : {}), bbox: layer.static === false ? visibleBounds : protection, meters_per_pixel: mpp,
+      width: Math.min(16384, Math.max(1, Math.round(viewer.scene.canvas.clientWidth * (layer.static === false ? 1 : 1.5)))),
+      height: Math.min(16384, Math.max(1, Math.round(viewer.scene.canvas.clientHeight * (layer.static === false ? 1 : 1.5)))),
       road_max_level: layer.road_max_level ?? 2 }
     const key = JSON.stringify([request, entry.render?.key, entry.render?.status, entry.render?.url])
     if (entry.viewportKey === key && !entry.viewAbort?.signal.aborted) return
@@ -1759,7 +1830,8 @@ export function createMapController(
     entry.viewAbort = abort
     const version = (entry.viewVersion ?? 0) + 1
     entry.viewVersion = version
-    const current = () => active && entryCurrent(layer, entry) && entry.viewVersion === version && !abort.signal.aborted
+    entry.viewPending = true
+    const current = () => active && entryCurrent(layer, entry) && (!entry.sourceKey || entry.sourceKey === sourceKey(layer)) && entry.viewVersion === version && !abort.signal.aborted
     let pending: GeoJsonDataSource | undefined
     try {
       layer.loadPhase = '正在读取当前视野'
@@ -1783,19 +1855,20 @@ export function createMapController(
       }
       data ??= await getMapViewport(request, abort.signal)
       if (!current()) return
-      pending = await createGeoResource(layer, entry, data, current)
+      if (layer.static !== false) {
+        const reused = await reuseViewport(layer, entry, data, visibleBounds, protection, cachedKey, current)
+        if (!reused || !current()) return
+        data = reused
+        pending = entry.resource as GeoJsonDataSource
+        entry.buildingsOnly = data.buildings_only === true
+        entry.coverage = { bounds: request.bbox, key: coverageKey(layer, entry, mpp), complete: !data.truncated }
+      } else pending = (await createGeoResource(layer, entry, data, current))?.resource
       if (!current() || !pending) return
       restoreHighlights()
       const previous = entry.resource
       entry.resource = pending
-      entry.objectIds = data.features.map(feature => feature.__object.object_id)
-      entry.weights = new Map(data.features.map(feature => [feature.__object.object_id, feature.__object.weight]))
-      entry.styles = new Map(data.features.map(feature => [feature.id, feature.__display]))
-      entry.sources = new Map(data.features.filter(feature => feature.__object.source_object_ids?.length)
-        .map(feature => [feature.id, feature.__object.source_object_ids!]))
-      entry.tileGroups = usedTiles ? new Map(data.features.filter(feature => typeof feature.properties.display_group_id === 'string')
-        .map(feature => [feature.id, String(feature.properties.display_group_id)])) : undefined
-      if (previous) disposeResource(previous)
+      indexViewport(entry, data.features, usedTiles)
+      if (previous && previous !== pending) disposeResource(previous)
       layer.status = 'ready'; layer.progress = 100; layer.error = ''
       layer.loadPhase = data.truncated ? '当前视野较密，请放大地图查看更多' : '当前视野已就绪'
       if (tileFailure) layer.loadPhase = `已使用视野数据 · ${tileFailure}`
@@ -1807,11 +1880,144 @@ export function createMapController(
       if (!current()) return
       entry.viewportKey = undefined
       const cause = mapLoadError(error)
-      layer.status = 'error'; layer.error = `视野数据加载失败：${cause.message}`
+      layer.status = entry.resource ? 'ready' : 'error'; layer.error = `视野数据加载失败：${cause.message}`
       layer.traceId = cause.traceId; layer.errorCode = cause.code
     } finally {
+      if (entry.viewVersion === version) entry.viewPending = false
       if (pending && pending !== entry.resource) disposeResource(pending)
     }
+  }
+
+  async function reuseViewport(layer: MapLayer, entry: Entry, data: import('../layers/types').MapViewportResult,
+    visible: Bounds, protection: Bounds, key: string, current: () => boolean) {
+    const previous = entry.featureCache ?? new Map<string, CachedFeature>()
+    const selected = new Map(previous)
+    const used = (entry.featureUse ?? 0) + 1
+    const incoming = data.features
+    const ids = new Set(incoming.map(feature => feature.__object.object_id))
+    if (entry.coverage && entry.coverage.key !== key)
+      for (const [id, item] of selected) if (!ids.has(id) && intersectsBounds(item.bounds, protection)) selected.delete(id)
+    for (const feature of incoming) {
+      const id = feature.__object.object_id
+      const measure = featureMeasure(feature)
+      const old = previous.get(id)
+      selected.set(id, old?.signature === measure.signature ? { ...old, ...measure, feature, used }
+        : { ...measure, feature, used, entities: [], buildings: [] })
+    }
+    let bytes = 0, vertices = 0
+    for (const item of selected.values()) { bytes += item.bytes; vertices += item.vertices }
+    const excess = () => selected.size > 2000 || bytes > 10 * 1024 ** 2 || vertices > 100_000
+    const candidates = [...selected.entries()].filter(([, item]) => !intersectsBounds(item.bounds, protection)).sort((a, b) => a[1].used - b[1].used)
+    candidates.push(...[...selected.entries()].filter(([, item]) => intersectsBounds(item.bounds, protection) && !intersectsBounds(item.bounds, visible)).sort((a, b) => a[1].used - b[1].used))
+    candidates.push(...[...selected.entries()].filter(([id, item]) => intersectsBounds(item.bounds, visible)
+      && (previous.get(id)?.signature !== item.signature || previous.get(id)?.bytes !== item.bytes)).reverse())
+    for (const [id, item] of candidates) {
+      if (!excess()) break
+      selected.delete(id); bytes -= item.bytes; vertices -= item.vertices
+      const old = previous.get(id)
+      if (old && intersectsBounds(old.bounds, visible)) { selected.set(id, old); bytes += old.bytes; vertices += old.vertices }
+    }
+    const changed = [...selected].filter(([id, item]) => previous.get(id)?.signature !== item.signature)
+    const features = changed.map(([, item]) => item.feature)
+    const prepared = features.length || !entry.resource ? await createGeoResource(layer, entry, { ...data, features }, current, false) : undefined
+    if (!current() || features.length && !prepared) return
+    for (const [, item] of changed) {
+      item.entities = prepared!.resource.entities.values.filter(entity => entity.id === item.feature.id || entity.id.startsWith(`${item.feature.id}_`))
+      item.buildings = prepared!.buildings?.items.filter(building => item.entities.some(entity => entity.polygon === building.polygon)) ?? []
+    }
+    const old = entry.resource instanceof GeoJsonDataSource ? entry.resource : undefined
+    const resource = old ?? prepared?.resource
+    if (!resource) return
+    restoreHighlights()
+    const retained = new Set([...selected.values()].flatMap(item => item.entities))
+    if (old) {
+      old.entities.suspendEvents()
+      try {
+        for (const entity of [...old.entities.values]) if (!retained.has(entity)) old.entities.remove(entity)
+        for (const entity of retained) if (!old.entities.contains(entity)) {
+          prepared?.resource.entities.remove(entity)
+          old.entities.add(entity)
+        }
+      } finally { old.entities.resumeEvents() }
+    } else {
+      await viewer.dataSources.add(resource)
+      if (!current()) { if (alive) viewer.dataSources.remove(resource, true); return }
+    }
+    for (const [id, item] of selected) if (previous.get(id)?.signature === item.signature
+      && JSON.stringify(previous.get(id)?.feature.properties) !== JSON.stringify(item.feature.properties)) {
+      for (const entity of item.entities) {
+        entity.properties = new PropertyBag(item.feature.properties)
+        if (entity.billboard) {
+          const style = pointStyle(item.feature.properties, item.feature.__display?.kind ?? displayKind(item.feature.geometry, item.feature.properties), displayMpp ?? metersPerPixel())
+          if (style.name) {
+            entity.billboard.image = new ConstantProperty(poiIcon(style.category))
+            entity.label ??= new LabelGraphics({ font: '12px sans-serif', style: LabelStyle.FILL_AND_OUTLINE, outlineWidth: 2,
+              heightReference: HeightReference.CLAMP_TO_TERRAIN, disableDepthTestDistance: 0 })
+            entity.label.text = new ConstantProperty(style.name)
+            entity.label.eyeOffset = entity.billboard.eyeOffset
+          } else if (entity.label) entity.label.text = new ConstantProperty('')
+        }
+      }
+    }
+    const placed = (!entry.buildings || entry.buildings.placed === viewer.terrainProvider)
+      && (!prepared?.buildings || prepared.buildings.placed === viewer.terrainProvider)
+    entry.resource = resource
+    entry.featureCache = selected
+    if (selected.size) releaseTimer ??= setInterval(releaseOutside, 15_000)
+    entry.featureUse = used
+    trackOutside(entry, protection)
+    entry.buildings = { items: [...selected.values()].flatMap(item => item.buildings), placed: placed ? viewer.terrainProvider : undefined }
+    if (!placed) void refreshEntryBuildings(layer, entry)
+    const complete = incoming.every(feature => selected.get(feature.__object.object_id)?.feature === feature)
+    return { ...data, features: [...selected.values()].map(item => item.feature), truncated: data.truncated || !complete }
+  }
+
+  function indexViewport(entry: Entry, features: MapViewportFeature[], usedTiles: boolean) {
+    entry.objectIds = features.map(feature => feature.__object.object_id)
+    entry.weights = new Map(features.map(feature => [feature.__object.object_id, feature.__object.weight]))
+    entry.styles = new Map(features.map(feature => [feature.id, feature.__display]))
+    entry.sources = new Map(features.filter(feature => feature.__object.source_object_ids?.length)
+      .map(feature => [feature.id, feature.__object.source_object_ids!]))
+    entry.tileGroups = usedTiles ? new Map(features.filter(feature => typeof feature.properties.display_group_id === 'string')
+      .map(feature => [feature.id, String(feature.properties.display_group_id)])) : undefined
+  }
+
+  function releaseOutside() {
+    if (!alive || !active) return
+    const protection = expandBounds(viewportBounds())
+    let changed = false
+    for (const [layer, entry] of entries) {
+      if (!entry.featureCache || !(entry.resource instanceof GeoJsonDataSource)) continue
+      trackOutside(entry, protection)
+      const expired = [...entry.featureCache].filter(([, item]) => item.outsideSince !== undefined && performance.now() - item.outsideSince >= 120_000)
+      if (!expired.length) continue
+      if (entry.viewPending) {
+        entry.viewAbort?.abort()
+        entry.viewVersion = (entry.viewVersion ?? 0) + 1
+        entry.viewPending = false
+        entry.viewportKey = undefined
+      }
+      restoreHighlights()
+      entry.resource.entities.suspendEvents()
+      try {
+        for (const [id, item] of expired) {
+          entry.featureCache.delete(id)
+          for (const entity of item.entities) {
+            entry.resource.entities.remove(entity)
+            poiHistory.delete(`${layer.id}:${entity.id}`)
+          }
+          if (entry.coverage && intersectsBounds(item.bounds, entry.coverage.bounds)) {
+            entry.coverage = undefined
+            entry.viewportKey = undefined
+          }
+        }
+      } finally { entry.resource.entities.resumeEvents() }
+      const retained = [...entry.featureCache.values()]
+      if (entry.buildings) entry.buildings.items = retained.flatMap(item => item.buildings)
+      indexViewport(entry, retained.map(item => item.feature), entry.tileGroups !== undefined)
+      changed = true
+    }
+    if (changed) { markerOcclusion.invalidate(); paintHighlights(); declutterPois() }
   }
 
   function refreshViewports() {
@@ -1821,6 +2027,7 @@ export function createMapController(
   }
 
   async function pollRender(layer: MapLayer, entry: Entry, force = false) {
+    if (entry.buildingsOnly) return
     const activity = activityVersion
     if (entry.renderRequest) {
       if (!force) return
@@ -1840,7 +2047,9 @@ export function createMapController(
   function setActive(value: boolean) {
     if (!alive || active === value) return
     active = value
+    viewer.useDefaultRenderLoop = active
     ++activityVersion
+    if (active) releaseOutside()
     for (const [layer, entry] of entries) {
       if (!entry.viewport) continue
       if (!active) {
@@ -1853,16 +2062,32 @@ export function createMapController(
     }
   }
 
-  async function load(layer: MapLayer) {
-    remove(layer)
+  function load(layer: MapLayer, options: { force?: boolean } = {}): Promise<void> {
+    const existing = entries.get(layer)
+    if ((layer.type === '3dtiles' || layer.static !== false) && !options.force && existing?.sourceKey === sourceKey(layer)
+      && (existing.loading || existing.resource instanceof GeoJsonDataSource || existing.resource instanceof Cesium3DTileset && !existing.resource.isDestroyed()))
+      return existing.loading ?? (existing.viewport && layer.error ? refreshViewport(layer, existing) : Promise.resolve())
+    const loading = loadResource(layer, options.force ? 'explicit-retry' : 'source-changed')
+    const entry = entries.get(layer)
+    if (entry && (layer.type === '3dtiles' || layer.static !== false)) {
+      entry.loading = loading
+      const settled = () => { if (entries.get(layer) === entry) entry.loading = undefined }
+      void loading.then(settled, settled)
+    }
+    return loading
+  }
+
+  async function loadResource(layer: MapLayer, reason: string) {
+    remove(layer, reason)
     layer.attached = true
     layer.status = 'loading'
     layer.visible = true
     layer.progress = null
     layer.loadPhase = '正在解析资产版本'
     const entry: Entry = { version: 0, abort: new AbortController(), cleanup: [], temporal: layer.static === false ? null : undefined }
+    if (layer.type === '3dtiles' || layer.static !== false) entry.sourceKey = sourceKey(layer)
     entries.set(layer, entry)
-    const current = () => entryCurrent(layer, entry)
+    const current = () => entryCurrent(layer, entry) && (!entry.sourceKey || entry.sourceKey === sourceKey(layer))
     let pending: Resource | undefined
     try {
       if (layer.id === 'basemap') {
@@ -1883,6 +2108,7 @@ export function createMapController(
           layer.tiles_terrain_anchor = version.tiles_terrain_anchor
           layer.tiles_revision = version.revision
         }
+        if (layer.type === '3dtiles' || layer.static !== false) entry.sourceKey = sourceKey(layer)
         if (layer.static !== false) {
           const render = layer.render ?? version.render
           entry.render = render ?? null
@@ -1920,9 +2146,10 @@ export function createMapController(
           if (!current()) return
         }
         layer.loadPhase = '正在解析与贴地'
-        pending = await createGeoResource(layer, entry, data, current)
+        pending = (await createGeoResource(layer, entry, data, current))?.resource
         if (!current() || !pending) return
       } else {
+        entry.sourceKey = sourceKey(layer)
         if (layer.asset_id && layer.asset_version && layer.object_count != null)
           entry.objectIds = [await objectIdentity(layer.asset_id, layer.asset_version, -1)]
         if (!current()) return
@@ -1931,35 +2158,44 @@ export function createMapController(
           : url
         pending = await Cesium3DTileset.fromUrl(source, {
           maximumScreenSpaceError: 16,
+          ...tilesCacheBudget(tileCache, [...entries.values()].filter(item => item.resource instanceof Cesium3DTileset).length + 1),
+          skipLevelOfDetail: false, cullRequestsWhileMoving: false, foveatedScreenSpaceError: false,
+          preloadWhenHidden: false,
         })
         if (!current()) {
           pending.destroy()
           return
         }
         layer.tilesModelOrigin = tilesetOrigin(pending.root?.transform)
+        entry.diagnostic = { generation: ++tileGeneration, loaded: 0, unloaded: 0, last: performance.now() }
+        diagnoseTiles(layer, entry, 'create', true)
         viewer.scene.primitives.add(pending)
         entry.cleanup.push(pending.tileFailed.addEventListener((error) => {
           if (current()) {
             const cause = mapLoadError(error)
-            layer.status = 'error'
-            layer.error = `三维内容加载失败：${cause.message}`
+            layer.error = `部分三维瓦片加载失败：${cause.message}`
             layer.traceId = cause.traceId
             layer.errorCode = cause.code
           }
         }), pending.loadProgress.addEventListener((requests, processing) => {
-          if (!current() || layer.status === 'error') return
-          layer.progress = null
+          if (!current()) return
+          layer.progress = entry.tilesReady ? 100 : null
           markerOcclusion.invalidate()
-          layer.loadPhase = requests || processing ? `待下载 ${requests}，处理中 ${processing}` : '当前视野内容已就绪'
+          layer.loadPhase = requests || processing ? `${entry.tilesReady ? '正在补充细节 · ' : ''}待下载 ${requests}，处理中 ${processing}` : '当前视野内容已就绪'
+          if (!requests && !processing && entry.tilesReady) layer.progress = 100
+          diagnoseTiles(layer, entry, `requests=${requests},processing=${processing}`)
         }), pending.initialTilesLoaded.addEventListener(() => {
-          if (!current() || layer.status === 'error') return
+          if (!current()) return
+          entry.tilesReady = true
           markerOcclusion.invalidate()
           layer.status = 'ready'; layer.progress = 100; layer.loadPhase = '当前视野内容已就绪'
         }))
-        if (pending.tileLoad) entry.cleanup.push(pending.tileLoad.addEventListener(() => markerOcclusion.invalidate()))
+        if (pending.tileLoad) entry.cleanup.push(pending.tileLoad.addEventListener(() => { entry.diagnostic!.loaded++; markerOcclusion.invalidate() }))
         entry.cleanup.push(pending.tileVisible.addEventListener((tile: Cesium3DTile) => {
           if (modelPick?.layer === layer && modelPick.tile === tile) paintModelFeature(modelPick)
         }), pending.tileUnload.addEventListener((tile: Cesium3DTile) => {
+          entry.diagnostic!.unloaded++
+          diagnoseTiles(layer, entry, 'unload')
           markerOcclusion.invalidate()
           const pick = modelPick
           if (!pick || pick.layer !== layer || pick.tile !== tile) return
@@ -1972,6 +2208,7 @@ export function createMapController(
         layer.loadPhase = '正在加载当前视野瓦片'
       }
       entry.resource = pending
+      if (layer.type === '3dtiles') rebalanceTiles()
       syncOrder([...entries.keys()])
       if (pending instanceof GeoJsonDataSource) { layer.status = 'ready'; layer.progress = 100; layer.loadPhase = '已加载' }
       appearance(layer)
@@ -2282,19 +2519,21 @@ export function createMapController(
     showSimulation(null)
     showReplay({ baseline: null, blocked: null })
     alive = false
+    clearInterval(releaseTimer)
     markerOcclusion.destroy()
     cancelDisplayFlight()
     pickVersion++
     roadPickAbort?.abort()
     boundaryVersion++
     boundaryAbort?.abort()
-    for (const entry of entries.values()) { entry.version++; entry.abort.abort(); entry.viewAbort?.abort(); for (const cleanup of entry.cleanup) cleanup() }
+    for (const [layer, entry] of entries) { diagnoseTiles(layer, entry, 'destroy:map-destroy', true); entry.version++; entry.abort.abort(); entry.viewAbort?.abort(); for (const cleanup of entry.cleanup) cleanup() }
     for (const cleanup of navigationCleanup) cleanup()
     viewer.scene.canvas.removeEventListener?.('pointerdown', onPointerDown)
     viewer.scene.canvas.removeEventListener?.('wheel', onWheel)
     viewer.scene.canvas.removeEventListener?.('mouseleave', clearPointer)
     viewer.scene.canvas.removeEventListener?.('pointercancel', stopCalibrationDrag)
     entries.clear()
+    poiHistory.clear()
     basemapSwitcher.destroy()
     handler.destroy()
     viewer.destroy()

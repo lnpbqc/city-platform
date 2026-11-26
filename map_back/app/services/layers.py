@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import suppress
 from threading import Event, Lock
 from datetime import datetime, timezone
 from pathlib import Path
@@ -105,6 +106,18 @@ async def publish_layer_upload(
     published = FILES_DIR / identity
     temporary.mkdir(parents=True)
     cancelled = Event()
+    progress_state = dict(phase='zip_prepare', operation='prepare', current_file='', files_done=0,
+                          files_total=None, bytes_done=0, bytes_total=None,
+                          phase_started=perf_counter(), operation_started=perf_counter())
+
+    def progress(**changes):
+        now = perf_counter()
+        if 'phase' in changes and changes['phase'] != progress_state['phase']:
+            changes['phase_started'] = now
+        if 'operation' in changes:
+            changes['operation_started'] = now
+        progress_state.update(changes)
+
     def cancel():
         if cancelled.is_set():
             raise HTTPException(400, "上传已取消")
@@ -114,10 +127,20 @@ async def publish_layer_upload(
             cancelled.set()
         cancel()
     async def watch_disconnect():
+        last_report = perf_counter()
         while True:
             if await is_disconnected():
                 cancelled.set()
                 return
+            now = perf_counter()
+            if type == '3dtiles' and now - last_report >= 10:
+                state = progress_state.copy()
+                logger.info('upload asset_id=%s stage=progress phase=%s operation=%s current_file=%r '
+                            'files_done=%s files_total=%s bytes_done=%s bytes_total=%s phase_ms=%.2f operation_ms=%.2f',
+                            identity, state['phase'], state['operation'], state['current_file'], state['files_done'],
+                            state['files_total'], state['bytes_done'], state['bytes_total'],
+                            (now - state['phase_started']) * 1000, (now - state['operation_started']) * 1000)
+                last_report = now
             await asyncio.sleep(0.1)
     monitor = asyncio.create_task(watch_disconnect())
     try:
@@ -133,18 +156,23 @@ async def publish_layer_upload(
             await receive(file, target, GEOJSON_LIMIT, cancel=cancel)
             logger.info("upload asset_id=%s stage=receive duration_ms=%.2f", identity, (perf_counter() - started) * 1000)
         return await run_in_threadpool(_publish_received, identity, temporary, published, target,
-            file.filename, name, type, category, source, coordinate_description, poi_target, cancel, final_cancel)
+            file.filename, name, type, category, source, coordinate_description, poi_target, cancel, final_cancel,
+            progress if type == '3dtiles' else None)
     finally:
         cancelled.set()
         monitor.cancel()
+        with suppress(asyncio.CancelledError):
+            await monitor
         await file.close()
         await run_in_threadpool(cleanup, temporary)
 
 
 def _publish_received(identity, temporary, published, target, filename, name, type, category,
-                      source, coordinate_description, poi_target, cancel, final_cancel):
+                      source, coordinate_description, poi_target, cancel, final_cancel, progress=None):
     from app.services.geojson_stream import cancellation
     if type == '3dtiles':
+        if progress:
+            progress(phase='zip_prepare', operation='seek_archive', current_file='')
         started = perf_counter()
         cancel()
         target.seek(0, 2)
@@ -155,19 +183,35 @@ def _publish_received(identity, temporary, published, target, filename, name, ty
         if not size:
             raise HTTPException(422, "文件为空")
         logger.info("upload asset_id=%s stage=zip_prepare bytes=%s duration_ms=%.2f", identity, size, (perf_counter() - started) * 1000)
+    if progress:
+        progress(phase='wait_import_lock', operation='wait_import_lock', current_file='')
+        logger.info('upload asset_id=%s stage=wait_import_lock', identity)
     while not _import_lock.acquire(timeout=0.1):
         cancel()
+    if progress:
+        logger.info('upload asset_id=%s stage=import_lock_acquired', identity)
     token = cancellation.set(cancel)
     try:
         cancel()
         content = temporary / "content"
         started = perf_counter()
+        files = metadata = None
         if type == "geojson":
             validate_geojson(target)
         else:
-            target = extract_tiles(target, content, cancel=cancel)
+            files = []
+            target = extract_tiles(target, content, cancel=cancel,
+                                   on_file=lambda path, size: files.append({'path': path, 'size': size}), progress=progress)
         logger.info("upload asset_id=%s stage=validate_or_extract duration_ms=%.2f", identity, (perf_counter() - started) * 1000)
         relative = target.relative_to(content).as_posix()
+        if files is not None:
+            if progress:
+                progress(phase='prepare_metadata', operation='build_metadata', current_file=relative)
+            started_metadata = perf_counter()
+            metadata = build_metadata(content, files, relative, type)
+            files = metadata['files']
+            logger.info('upload asset_id=%s stage=metadata_prepared files=%s duration_ms=%.2f',
+                        identity, len(files), (perf_counter() - started_metadata) * 1000)
         try:
             body = LayerInput(name=name, category=category, type=type, source=source, url=f"/data-files/{identity}/{relative}")
         except ValidationError as error:
@@ -177,7 +221,8 @@ def _publish_received(identity, temporary, published, target, filename, name, ty
         with SessionLocal() as session:
             session.info["upload"] = True
             session.info["before_publish"] = final_cancel
-            result = _publish_asset(session, body, identity, content, published, filename, type, coordinate_description, poi_target, cancel)
+            result = _publish_asset(session, body, identity, content, published, filename, type, coordinate_description,
+                                    poi_target, cancel, files=files, metadata=metadata, progress=progress)
             logger.info("upload asset_id=%s stage=publish_total duration_ms=%.2f", identity, (perf_counter() - started) * 1000)
             return LayerOutput.model_validate(result)
     finally:
@@ -185,10 +230,15 @@ def _publish_received(identity, temporary, published, target, filename, name, ty
         _import_lock.release()
 
 
-def _publish_asset(session, body, identity, content, published, filename, type, coordinate_description, poi_target, cancel):
+def _publish_asset(session, body, identity, content, published, filename, type, coordinate_description, poi_target, cancel,
+                   *, files=None, metadata=None, progress=None):
     owns_directory = False
     try:
+        if progress:
+            progress(phase='wait_catalog_lock', operation='wait_catalog_lock', current_file='')
         lock_catalog(session)
+        if progress:
+            progress(phase='register', operation='check_conflict', current_file='')
         layer = None
         if poi_target:
             layer_id, expected_asset, expected_version = poi_target
@@ -206,11 +256,16 @@ def _publish_asset(session, body, identity, content, published, filename, type, 
         if session.get(Asset, identity) is not None or published.exists() or published.is_symlink():
             raise ApiProblem(409, "ASSET_PUBLISH_CONFLICT", "上传目录已被占用，请重新上传")
         cancel()
+        if progress:
+            progress(operation='rename_directory')
         content.rename(published)
         owns_directory = True
         started = perf_counter()
-        files = inventory(FILES_DIR, identity)
-        logger.info("upload asset_id=%s stage=file_inventory files=%s duration_ms=%.2f", identity, len(files), (perf_counter() - started) * 1000)
+        if files is None:
+            files = inventory(FILES_DIR, identity)
+            logger.info("upload asset_id=%s stage=file_inventory files=%s duration_ms=%.2f", identity, len(files), (perf_counter() - started) * 1000)
+        if progress:
+            progress(operation='register_asset')
         registration_started = perf_counter()
         original_name = (filename or "").replace("\\", "/").rsplit("/", 1)[-1][:255] or None
         asset = Asset(id=identity, original_name=original_name, name=body.name, source=body.source,
@@ -219,7 +274,8 @@ def _publish_asset(session, body, identity, content, published, filename, type, 
                       file_count=len(files), uploaded_at=datetime.now(timezone.utc), status="active", error="")
         session.add(asset)
         session.flush()
-        metadata = build_metadata(published, files, body.url.removeprefix(f'/data-files/{identity}/'), type)
+        if metadata is None:
+            metadata = build_metadata(published, files, body.url.removeprefix(f'/data-files/{identity}/'), type)
         ensure_initial_version(session, asset, metadata=metadata)
         cancel()
         if layer is not None:

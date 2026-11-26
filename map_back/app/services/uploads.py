@@ -3,7 +3,7 @@ import os
 import shutil
 import stat
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO
+from typing import BinaryIO, Callable
 from zipfile import BadZipFile, ZipFile
 
 from fastapi import HTTPException, UploadFile
@@ -82,18 +82,40 @@ def validate_geojson(path: Path, *, point_only: bool = False, cancel=None):
         invalid(str(error))
 
 
-def extract_tiles(archive: Path | BinaryIO, destination: Path, *, cancel=None):
+def extract_tiles(archive: Path | BinaryIO, destination: Path, *, cancel=None,
+                  on_file: Callable[[str, int], None] | None = None, progress=None):
+    def report(operation, path='', **counts):
+        if progress:
+            progress(phase='extract', operation=operation, current_file=path, **counts)
+
+    created = set()
+
+    def ensure_directory(folder):
+        if folder in created:
+            return
+        report('mkdir', folder.relative_to(destination).as_posix())
+        folder.mkdir(parents=True, exist_ok=True)
+        while folder.is_relative_to(destination):
+            created.add(folder)
+            if folder == destination:
+                break
+            folder = folder.parent
+
     try:
+        report('read_zip_index')
         with ZipFile(archive) as bundle:
             entries = bundle.infolist()
             if len(entries) > FILE_LIMIT:
                 invalid(f"ZIP 文件数超过 {FILE_LIMIT:,} 上限")
             if sum(item.file_size for item in entries) > EXPANDED_LIMIT:
                 raise HTTPException(413, f"ZIP 解压总量超过 {EXPANDED_LIMIT // 1024 // 1024} MiB")
+            report('validate_paths', files_total=sum(not item.is_dir() for item in entries),
+                   bytes_total=sum(item.file_size for item in entries))
             seen = set()
             for item in entries:
                 if cancel:
                     cancel()
+                report('validate_paths', item.filename)
                 path = PurePosixPath(item.filename)
                 if item.flag_bits & 1:
                     invalid("ZIP 包含加密文件")
@@ -112,25 +134,47 @@ def extract_tiles(archive: Path | BinaryIO, destination: Path, *, cancel=None):
                     invalid("ZIP 包含重复文件路径")
                 seen.add(key)
             written = 0
+            completed = 0
             for item in entries:
                 if cancel:
                     cancel()
                 target = destination.joinpath(*PurePosixPath(item.filename).parts)
+                relative = target.relative_to(destination).as_posix()
                 if item.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
+                    ensure_directory(target)
                     continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with bundle.open(item) as source, target.open("wb") as output:
-                    while chunk := source.read(1024 * 1024):
-                        if cancel:
-                            cancel()
-                        written += len(chunk)
-                        if written > EXPANDED_LIMIT:
-                            raise HTTPException(413, f"ZIP 解压总量超过 {EXPANDED_LIMIT // 1024 // 1024} MiB")
-                        output.write(chunk)
+                ensure_directory(target.parent)
+                size = 0
+                report('open_archive_entry', relative)
+                with bundle.open(item) as source:
+                    report('open_file', relative)
+                    with target.open("wb") as output:
+                        while True:
+                            if cancel:
+                                cancel()
+                            report('read', relative)
+                            chunk = source.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            if written + len(chunk) > EXPANDED_LIMIT:
+                                raise HTTPException(413, f"ZIP 解压总量超过 {EXPANDED_LIMIT // 1024 // 1024} MiB")
+                            report('write', relative)
+                            output.write(chunk)
+                            written += len(chunk)
+                            size += len(chunk)
+                            if progress:
+                                progress(bytes_done=written)
+                        report('close_file', relative)
+                    report('close_archive_entry', relative)
+                if on_file:
+                    on_file(relative, size)
+                completed += 1
+                if progress:
+                    progress(files_done=completed)
     except (BadZipFile, RuntimeError, NotImplementedError, OSError, EOFError) as error:
         invalid(f"无法解压 ZIP：{error}")
 
+    report('find_entry')
     entry = destination / "tileset.json"
     if not entry.is_file():
         children = list(destination.iterdir())
@@ -138,6 +182,7 @@ def extract_tiles(archive: Path | BinaryIO, destination: Path, *, cancel=None):
             entry = children[0] / "tileset.json"
     if not entry.is_file():
         invalid("ZIP 根目录或唯一顶层文件夹内必须包含 tileset.json")
+    report('read_entry_json', entry.relative_to(destination).as_posix())
     manifest = read_json(entry)
     if (not isinstance(manifest, dict) or not isinstance(manifest.get("asset"), dict)
         or manifest["asset"].get("version") not in ("1.0", "1.1")

@@ -475,6 +475,19 @@ test('the workspace renders a single map and keeps its thematic timeline', () =>
 const fixedScene = id => ({ id, version: 1, name: id, camera: { longitude: 114, latitude: 24, height: 500, heading: 0.2, pitch: -1.4, roll: 0, scene_mode: '3d' },
   current_time: '2026-10-25T01:00:00Z', layers: [{ layer_id: 'fixed', asset: { asset_id: id, version: '2.0.0' }, map_attached: true, map_visible: false, map_opacity: 0.35, order: 0 }] })
 const address = { page: 'map', resolution: 'hour', time: '2026-10-25T05:00:00Z', comparison: { time: '2026-10-26T01:00:00Z', resolution: 'day' } }
+
+test('scene model retry explicitly replaces a partially failed tileset', async t => {
+  const ctx = setup()
+  t.after(() => ctx.cleanup())
+  await ctx.panel.restoreWorkspace(fixedScene('snapshot'), address)
+  const local = ctx.panel.viewLayers.value[0]
+  Object.assign(local, { type: '3dtiles', error: 'partial tile failure', status: 'ready' })
+  const requests = []
+  ctx.controller.load = async (_layer, options) => { requests.push(options) }
+  ctx.panel.changeLayer(local, 'load')
+  await vue.nextTick()
+  assert.deepEqual(requests, [{ force: true }])
+})
 test('restored map layers edit independently and exiting releases their resources', async () => {
   const ctx = setup()
   ctx.props.layers[0].map_attached = true

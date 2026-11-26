@@ -51,6 +51,21 @@ def test_viewport_selects_weight_before_budget_and_preserves_original_identity(c
     assert client.post('/api/map/viewport', json=body).json() == result
 
 
+def test_extruded_buildings_keep_complete_footprints_and_mark_coverage(client):
+    coordinates = [[[121.49, 24.99], [121.51, 24.99], [121.51, 25.01], [121.49, 25.01], [121.49, 24.99]]]
+    building = {'type': 'Feature', 'properties': {'map_extrude_height_m': 20}, 'geometry': {'type': 'Polygon', 'coordinates': coordinates}}
+    layer = upload(client, [building])
+    body = {**reference(layer), 'bbox': [121.5, 25, 121.52, 25.02], 'width': 10, 'height': 10}
+    result = client.post('/api/map/viewport', json=body).json()
+    assert result['features'][0]['geometry']['coordinates'] == coordinates
+    assert result['buildings_only'] is True
+    ordinary = {**building, 'properties': {}}
+    other = upload(client, [ordinary])
+    result = client.post('/api/map/viewport', json={**body, **reference(other)}).json()
+    assert result['features'][0]['geometry']['coordinates'] != coordinates
+    assert result['buildings_only'] is False
+
+
 def test_nearby_includes_hidden_points_and_sorts_distance(client):
     layer = upload(client, [point('far', x=121.505, weight=100), point('near', x=121.5001), point('outside', x=121.52)])
     result = client.post('/api/map/nearby', json={'layers': [reference(layer)], 'longitude': 121.5, 'latitude': 25})

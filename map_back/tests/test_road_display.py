@@ -234,7 +234,7 @@ def test_generic_roads_join_before_feature_and_vertex_budgets(client, monkeypatc
     assert result['truncated']
     assert [f['properties']['name'] for f in result['features']] == ['次路']
     monkeypatch.setattr(map_queries, 'MAX_BYTES', 128)
-    assert view(client, layer, 2).json() == {'type': 'FeatureCollection', 'features': [], 'truncated': True}
+    assert view(client, layer, 2).json() == {'type': 'FeatureCollection', 'features': [], 'truncated': True, 'buildings_only': False}
 
 
 def test_generic_hidden_branch_still_stops_chain_joining(client):
