@@ -311,6 +311,8 @@ def update_layer(layer_id: str, body: LayerInput, session: Session):
     layer = session.get(Layer, layer_id)
     if layer is None:
         raise HTTPException(404, "图层登记不存在")
+    if layer.group_id:
+        raise ApiProblem(409, 'OEM_MANAGED_LAYER', '识别图层由所属任务管理，请在任务中改名或重新发布')
     bind_asset_version(session, layer, asset_for_url(session, body.url, body.type), replace=layer.url != body.url, url=body.url)
     resource_changed = layer.url != body.url or layer.type != body.type
     if resource_changed:
@@ -344,5 +346,7 @@ def delete_layer(layer_id: str, session: Session):
     layer = session.get(Layer, layer_id)
     if layer is None:
         raise HTTPException(404, "图层登记不存在")
+    if layer.group_id:
+        raise ApiProblem(409, 'OEM_MANAGED_LAYER', '识别类别不可单独永久删除，请从地图移除或删除所属任务')
     session.delete(layer)
     session.commit()

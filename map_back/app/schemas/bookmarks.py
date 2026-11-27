@@ -30,10 +30,10 @@ class WorkspaceComparison(BaseModel):
 
 class WorkspaceState(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    page: Literal["map", "simulation"]
+    page: Literal["map"]
     scene_id: str = Field(min_length=1)
     scene_version: int = Field(ge=1)
-    run_id: str | None = None
+    run_id: None = None
     time: AwareDatetime | None = None
     resolution: Literal["hour", "day"] = "hour"
     camera: CameraState

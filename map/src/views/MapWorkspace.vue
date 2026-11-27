@@ -31,10 +31,10 @@ import type { TilesCalibrationOffsets } from '../map/tilesCalibrationTypes'
 import type { BoundaryState } from '../map/regionBoundary'
 import type { LayerRecord, MapLayer, Selection, ObjectRecord } from '../layers/types'
 import { editablePoi } from '../map/poi'
-import type { SceneRecord } from '../simulation/simulationTypes'
+import type { SceneRecord } from '../workspace/sceneTypes'
 import type { CameraState } from '../map/mapNavigation'
 import type { WorkspaceAddress, WorkspaceCapture } from '../router/workspaceState'
-import { captureLayers, prepareSceneLayers } from '../simulation/sceneLayers'
+import { captureLayers, prepareSceneLayers } from '../workspace/sceneLayers'
 import { moveTarget, orderedLayers } from '../layers/layerTree'
 import type { CampusKey } from '../map/campuses'
 import { readMapView, saveMapView, type NavigationReading } from '../map/mapNavigation'
@@ -89,7 +89,13 @@ watch(timeAxis, (axis, _previous, onCleanup) => {
   observer.observe(axis.$el)
   onCleanup(() => observer.disconnect())
 }, { flush: 'post' })
-const filter = ref<'all' | 'mine'>('all')
+const filter = ref<'ordinary' | 'simulation'>('ordinary')
+const focusedTaskId = ref('')
+function showTaskLayers(id: string) {
+  filter.value = 'simulation'; focusedTaskId.value = id; openLayers(true)
+  const member = viewLayers.value.find(layer => layer.task_id === id && layer.attached)
+  if (member) void controller?.locate(member)
+}
 const selection = ref<Selection | null>(null)
 const objectsOpen = ref(false)
 const nearbyOpen = ref(false)
@@ -704,7 +710,7 @@ function captureView() {
   if (!controller) throw new Error('地图尚未就绪')
   return { camera: controller.getCamera(), region: selectedRegion.value }
 }
-defineExpose({ captureView, home, clearScene, restoreWorkspace, captureWorkspace, cancelRestore, blockedTilesAsset,
+defineExpose({ captureView, home, clearScene, restoreWorkspace, captureWorkspace, cancelRestore, blockedTilesAsset, showTaskLayers,
   isReady: () => !!controller, canCapture: () => !!controller && !blockedTilesAsset.value })
 </script>
 
@@ -726,6 +732,7 @@ defineExpose({ captureView, home, clearScene, restoreWorkspace, captureWorkspace
       :open="sidebarVisible"
       @update:open="openLayers"
       v-model:filter="filter"
+      :focus-task-id="focusedTaskId"
       :layers="viewLayers"
       :backend="backend"
       :catalog-error="catalogError"

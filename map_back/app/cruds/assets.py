@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.orm import Session
 
-from app.models import Asset, Run, SpatialObject
+from app.models import Asset, OemBatch, SpatialObject
 
 created_at = func.coalesce(Asset.uploaded_at, Asset.discovered_at)
 
@@ -44,5 +44,5 @@ def stats_overview(session: Session, excluded):
     recent = session.scalar(select(func.count()).select_from(Asset).where(in_catalog, created_at >= now - timedelta(days=7), created_at <= now))
     objects = session.scalar(select(func.count()).select_from(SpatialObject).join(Asset, Asset.id == SpatialObject.asset_id)
                              .where(in_catalog, Asset.status == "active", Asset.current_version == SpatialObject.asset_version))
-    return {"asset_count": sum(counts.values()), "object_count": objects, "run_count": session.scalar(select(func.count()).select_from(Run)), "total_byte_size": capacity,
+    return {"asset_count": sum(counts.values()), "object_count": objects, "run_count": session.scalar(select(func.count()).select_from(OemBatch).where(OemBatch.status.not_in(('positioning', 'prepared')), OemBatch.deleted_at.is_(None))), "total_byte_size": capacity,
             "assets_by_type": counts, "assets_added_last_7_days": recent}

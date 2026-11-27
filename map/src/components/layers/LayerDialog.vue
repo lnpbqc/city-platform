@@ -267,6 +267,11 @@ onBeforeUnmount(() => {
       </div>
       <form @submit.prevent="submit">
         <fieldset :disabled="busy">
+          <section class="registration-location" aria-label="图层登记位置">
+            <label>归属分类<select v-model="categoryChoice" aria-label="图层分类" required><option v-for="item in availableCategories" :key="item" :value="item">{{ item }}</option><option value="__new_category__">新建分类…</option></select></label>
+            <input v-if="categoryChoice === '__new_category__'" v-model.trim="newCategory" aria-label="新分类名称" placeholder="输入新分类名称" required maxlength="80" />
+            <p>登记位置：普通图层 → <strong>{{ category || '请选择分类' }}</strong> → {{ name || '图层名称' }}</p>
+          </section>
           <div class="form-row">
             <label
               >图层名称<input
@@ -318,37 +323,7 @@ onBeforeUnmount(() => {
               >远程服务需允许跨域访问。地址登记不会检查远端数据是否可加载。</small
             ></label
           >
-          <div class="form-row">
-            <label
-              >分类<select
-                v-model="categoryChoice"
-                aria-label="图层分类"
-                required
-              >
-                <option
-                  v-for="item in availableCategories"
-                  :key="item"
-                  :value="item"
-                >
-                  {{ item }}
-                </option>
-                <option value="__new_category__">新建分类…</option>
-              </select>
-              <input
-                v-if="categoryChoice === '__new_category__'"
-                v-model.trim="newCategory"
-                aria-label="新分类名称"
-                placeholder="输入新分类名称"
-                required
-                maxlength="80"
-              /> </label
-            ><label
-              >来源说明<input
-                v-model="source"
-                maxlength="500"
-                placeholder="数据提供方 / 合成演示"
-            /></label>
-          </div>
+          <label>来源说明<input v-model="source" maxlength="500" placeholder="数据提供方 / 合成演示" /></label>
           <label v-if="!editing"
             >坐标说明<input
               v-model="coordinateDescription"
@@ -412,6 +387,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.registration-location { padding: 10px 14px; border: 1px solid #bdd0f8; border-radius: 6px; background: #edf3ff; margin-bottom: 16px; }
+.registration-location p { font-size: 12px; color: #234478; margin: 10px 0 0; }
+
 .upload-progress {
   display: flex;
   align-items: center;

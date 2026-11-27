@@ -1,6 +1,9 @@
 import type { MapLayer } from './types'
 
 const categories = ['底图', '建筑', '道路', 'POI', '水体', '专题', '仿真结果']
+export function layerOrigin(layer: Pick<MapLayer, 'group_id' | 'origin'>): 'ordinary' | 'simulation' {
+  return layer.origin ?? (layer.group_id ? 'simulation' : 'ordinary')
+}
 export function categoryOptions(layers: Pick<MapLayer, 'category'>[]) {
   return [...new Set([...categories, '自定义图层', ...layers.map(layer => layer.category.trim()).filter(Boolean)])]
 }

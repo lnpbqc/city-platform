@@ -6,8 +6,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.database import FILES_DIR
 from app.errors import ERROR_RESPONSES, TraceMiddleware, http_error, unexpected_error, validation_error
-from app.routers import asset_catalog, asset_queries, layer_catalog, object_queries, map_queries, networks, scenes, runs, timeseries, render_api, system, layers, bookmarks, assets, weather
+from app.routers import asset_catalog, asset_queries, layer_catalog, object_queries, map_queries, scenes, timeseries, render_api, system, layers, bookmarks, assets, weather
 from app.routers import display_regions
+from app.routers import oem
+from app.routers import management
 from app.routers.source_files import SourceFiles
 from app.services.builtin_assets import SAMPLES_DIR
 from app.services.lifecycle import lifespan
@@ -35,14 +37,14 @@ app.include_router(asset_queries.router)
 app.include_router(layer_catalog.router)
 app.include_router(object_queries.router)
 app.include_router(map_queries.router)
-app.include_router(networks.router)
 app.include_router(scenes.router)
-app.include_router(runs.router)
 app.include_router(timeseries.router)
 app.include_router(render_api.router)
 app.include_router(system.router)
 app.include_router(weather.router)
 app.include_router(display_regions.router)
+app.include_router(oem.router)
+app.include_router(management.router)
 app.include_router(layers.router)
 app.include_router(bookmarks.router)
 app.include_router(assets.router)

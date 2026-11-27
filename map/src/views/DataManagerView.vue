@@ -4,14 +4,9 @@ import {
   Database,
   FolderOpen,
   Upload,
-  Pencil,
-  Trash2,
   RefreshCw,
   Search,
-  FileJson,
-  Box,
   LoaderCircle,
-  ArrowUpRight,
   Files,
   Layers,
 } from '@lucide/vue'
@@ -19,11 +14,12 @@ import type { AssetRecord, LayerRecord, MapLayer } from '../layers/types'
 import { getScenes } from '../api/api'
 import { useAssets } from '../composables/useAssets'
 import SceneManager from '../components/data/SceneManager.vue'
-import type { SceneRecord } from '../simulation/simulationTypes'
+import type { SceneRecord } from '../workspace/sceneTypes'
 import AssetDetails from '../components/data/AssetDetails.vue'
 import AssetReferences from '../components/data/AssetReferences.vue'
-import { canRegisterAsset } from '../catalog/assetReferences'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
+import ManagementTree from '../components/data/ManagementTree.vue'
+import OemOperations from '../oem/OemOperations.vue'
 
 const props = defineProps<{
   active: boolean
@@ -52,28 +48,26 @@ const sceneJump = ref(0)
 const query = ref('')
 const kind = ref('all')
 const source = ref('all')
+const treeRevision = ref(0)
+const focusedTask = ref('')
+const focusedTaskName = computed(() => props.layers.find(layer => layer.task_id === focusedTask.value)?.group_name ?? focusedTask.value.slice(0, 8))
+const recordTreeQuery = ref<Record<string, string>>({}), assetTreeQuery = ref<Record<string, string>>({})
+const savedFilters: Record<string, Record<string, string>> = {}
 const status = ref('')
 const sort = ref<'' | 'byte_size' | '-byte_size'>('')
 const from = ref('')
 const to = ref('')
 const {
-  assets,
-  page,
-  pageSize,
-  total,
   stats,
   statsLoading,
   statsError,
   storage,
   storageLoading,
   storageError,
-  setQuery,
-  setPage,
   loading,
   scanning,
   error,
   message,
-  refresh,
   refreshStats,
   refreshStorage,
   scan,
@@ -95,42 +89,24 @@ function toggleStatsDetails(event: Event) {
   if ((event.currentTarget as HTMLDetailsElement).open) void refreshStorage()
 }
 const records = computed(() => props.layers.filter((layer) => !layer.builtin))
-const filteredRecords = computed(() =>
-  records.value.filter(
-    (layer) =>
-      (!query.value.trim() ||
-        `${layer.name} ${layer.category}`
-          .toLocaleLowerCase()
-          .includes(query.value.trim().toLocaleLowerCase())) &&
-      (kind.value === 'all' || kind.value === layer.type) &&
-      (source.value === 'all' ||
-        (source.value === 'local'
-          ? !!layer.asset_id && layer.asset_source_kind !== 'external'
-          : !layer.asset_id || layer.asset_source_kind === 'external')),
-  ),
-)
-const filteredAssets = assets
-const hasAssetFilters = computed(() => !!(query.value.trim() || kind.value !== 'all' || status.value || from.value || to.value))
 let filterTimer: ReturnType<typeof setTimeout> | undefined
-function applyAssetFilters() {
+function updateTreeQuery() {
   const timestamp = (value: string) => {
-    if (!value) return ''
     const date = new Date(value)
-    return Number.isNaN(date.valueOf()) ? value : date.toISOString()
+    return value && !Number.isNaN(date.valueOf()) ? date.toISOString() : value
   }
-  void setQuery({
-    q: query.value.trim(),
-    type: kind.value === 'all' ? '' : (kind.value as AssetRecord['type']),
-    status: status.value as AssetRecord['status'] | '',
-    sort: sort.value,
-    from: timestamp(from.value),
-    to: timestamp(to.value),
-  })
+  const filters: Record<string, string> = { q: query.value.trim(), type: kind.value === 'all' ? '' : kind.value }
+  if (tab.value === 'assets') Object.assign(filters, { status: status.value, sort: sort.value, from: timestamp(from.value), to: timestamp(to.value) })
+  else filters.source = source.value === 'all' ? '' : source.value
+  if (tab.value === 'records' && focusedTask.value) filters.task_id = focusedTask.value
+  if (tab.value === 'assets') assetTreeQuery.value = filters
+  else recordTreeQuery.value = filters
 }
-watch([query, kind, status, sort, from, to], () => {
-  clearTimeout(filterTimer)
-  if (tab.value === 'assets') filterTimer = setTimeout(applyAssetFilters, 250)
+watch([query, kind, source, status, sort, from, to], () => {
+  clearTimeout(filterTimer); filterTimer = setTimeout(updateTreeQuery, 200)
 })
+async function refreshData() { treeRevision.value++; await refreshStats() }
+async function confirmAssetDeletion() { await confirmDelete(); treeRevision.value++ }
 let sceneCountRequest: AbortController | undefined
 async function refreshSceneCount() {
   sceneCountRequest?.abort()
@@ -142,7 +118,7 @@ async function refreshSceneCount() {
   } catch { if (!request.signal.aborted) sceneCount.value = null }
 }
 function sceneRemoved() {
-  void refresh()
+  void refreshData()
   void refreshSceneCount()
 }
 onBeforeUnmount(() => { clearTimeout(filterTimer); sceneCountRequest?.abort() })
@@ -159,41 +135,29 @@ function bytes(value: number | null) {
   return `${unit === 0 ? value : (value / 1024 ** unit).toFixed(1)} ${['B', 'KB', 'MB', 'GB', 'TB'][unit]}`
 }
 const count = (value: number) => value.toLocaleString('zh-CN')
-const assetTypeNames: Record<string, string> = { geojson: 'GeoJSON', '3dtiles': '3D Tiles', network: '路网', unknown: '未知类型' }
+const assetTypeNames: Record<string, string> = { geojson: 'GeoJSON', '3dtiles': '3D Tiles', raster: 'GeoTIFF 栅格', unknown: '未知类型' }
 const overviewMetrics = computed(() => [
   { label: '资产数量', value: stats.value ? count(stats.value.asset_count) : '—', unit: '份' },
   { label: '对象数量', value: stats.value ? count(stats.value.object_count) : '—', unit: '个' },
-  { label: '运行次数', value: stats.value ? count(stats.value.run_count) : '—', unit: '次' },
+  { label: '识别批次', value: stats.value ? count(stats.value.run_count) : '—', unit: '批' },
   { label: '源资产容量', value: stats.value ? bytes(stats.value.total_byte_size).split(' ')[0] : '—', unit: stats.value ? bytes(stats.value.total_byte_size).split(' ')[1] : '' },
 ])
-function date(value?: string | null) {
-  if (!value) return '未知'
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.valueOf())
-    ? value
-    : parsed.toLocaleString('zh-CN', { hour12: false })
-}
-function state(layer: MapLayer) {
-  if (!layer.attached) return layer.map_attached ? '待恢复' : '未加入'
-  if (layer.status === 'loading') return '加载中'
-  if (layer.status === 'error') return '加载失败'
-  return layer.visible ? '已加载' : '已隐藏'
-}
-function canRegister(asset: AssetRecord) {
-  return canRegisterAsset(asset)
-}
 function retryDetail() {
   if (detailId.value) void openDetail(detailId.value)
 }
 function refreshAll() {
   emit('refresh')
-  void refresh()
+  void refreshData()
 }
 function changeTab(value: typeof tabs[number]) {
+  if (tab.value !== 'scenes') savedFilters[tab.value] = { query: query.value, kind: kind.value, source: source.value, status: status.value, sort: sort.value, from: from.value, to: to.value }
   tab.value = value
-  if (value === 'records' && ['unknown', 'network'].includes(kind.value))
-    kind.value = 'all'
-  if (value === 'assets') applyAssetFilters()
+  if (value !== 'scenes') {
+    const saved = savedFilters[value] ?? {}
+    query.value = saved.query ?? ''; kind.value = saved.kind ?? 'all'; source.value = saved.source ?? 'all'
+    status.value = saved.status ?? ''; sort.value = (saved.sort ?? '') as typeof sort.value; from.value = saved.from ?? ''; to.value = saved.to ?? ''
+    updateTreeQuery()
+  }
 }
 function navigateTabs(event: KeyboardEvent) {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
@@ -213,11 +177,16 @@ function showScene(id: string) {
   changeTab('scenes')
 }
 
+function showTaskLayers(id: string) {
+  changeTab('records'); focusedTask.value = id; query.value = ''; kind.value = 'all'; source.value = 'all'; updateTreeQuery()
+}
+defineExpose({ showTaskLayers })
+
 watch(
   [() => props.active, () => props.recovery, () => props.revision],
   ([active]) => {
     if (!active) return
-    void refresh()
+    void refreshData()
     void refreshSceneCount()
     if (detailId.value) void openDetail(detailId.value)
   },
@@ -301,24 +270,25 @@ watch(
             @click="changeTab('assets')"
           >
             <FolderOpen :size="16" />资产目录<span>{{
-              stats?.asset_count ?? total
+              stats?.asset_count ?? 0
             }}</span>
           </button>
         </div>
         <div v-if="tab !== 'scenes'" class="table-tools">
-          <label class="search-field"
-            ><span>搜索</span><Search :size="15" /><input
+          <div class="filter-controls" :class="{ 'asset-filters': tab === 'assets' }">
+          <label class="filter-field search-filter"><span>搜索</span><span class="search-field"
+            ><Search :size="15" aria-hidden="true" /><input
               v-model="query"
               aria-label="搜索数据"
               :placeholder="
                 tab === 'records' ? '搜索名称或分类' : '搜索文件名称或资产 ID'
               "
-          /></label>
+          /></span></label>
           <label class="filter-field">类型<select v-model="kind" aria-label="筛选数据类型">
             <option value="all">全部类型</option>
             <option value="geojson">GeoJSON</option>
             <option value="3dtiles">3D Tiles</option>
-            <option v-if="tab === 'assets'" value="network">路网</option>
+            <option v-if="tab === 'assets'" value="raster">GeoTIFF 栅格</option>
             <option v-if="tab === 'assets'" value="unknown">未知类型</option>
           </select></label>
           <template v-if="tab === 'assets'">
@@ -358,6 +328,8 @@ watch(
             <option value="local">本地文件</option>
             <option value="external">外部地址</option>
           </select></label>
+          </div>
+          <div class="toolbar-actions">
           <button
             v-if="tab === 'assets'"
             class="secondary-button scan-button"
@@ -377,6 +349,7 @@ watch(
           >
             <RefreshCw :size="16" :class="{ spin: loading }" aria-hidden="true" />刷新
           </button>
+          </div>
         </div>
         <div
           v-if="backend === 'offline' || catalogError"
@@ -387,295 +360,21 @@ watch(
           }}<button @click="emit('refresh')">重试连接</button>
         </div>
         <div v-if="tab !== 'scenes' && error" class="notice error" role="alert">
-          {{ error }}<button @click="refresh">重试文件列表</button>
+          {{ error }}<button @click="refreshData">重试文件列表</button>
         </div>
         <p v-if="tab !== 'scenes' && message" class="notice success" role="status">{{ message }}</p>
 
-        <section
-          v-if="tab === 'records'"
-          id="record-panel"
-          role="tabpanel"
-          aria-labelledby="record-tab"
-        >
-          <div class="table-description">
-            <span>{{ filteredRecords.length }} 条登记</span>
-            <p>登记保存在本机；删除登记保留文件。</p>
-          </div>
-          <div
-            v-if="backend === 'loading' && !records.length"
-            class="empty-state"
-          >
-            <LoaderCircle :size="24" class="spin" /><strong
-              >正在读取登记目录</strong
-            >
-          </div>
-          <div v-else-if="!filteredRecords.length && (catalogError || backend === 'offline')" class="empty-state">
-            <Database :size="32" :stroke-width="1.3" />
-            <strong>{{ catalogError.startsWith('无权限：') ? '无权限查看图层登记' : '图层登记加载失败' }}</strong>
-            <p>{{ catalogError || '图层服务连接中断，正在等待恢复。' }}</p>
-          </div>
-          <div v-else-if="!filteredRecords.length" class="empty-state">
-            <Database :size="32" :stroke-width="1.3" /><strong>{{
-              records.length ? '没有匹配的登记' : '还没有图层登记'
-            }}</strong>
-            <p>
-              {{
-                records.length
-                  ? '调整名称、类型或来源筛选。'
-                  : '上传数据或登记地址后，在这里管理并加入地图。'
-              }}
-            </p>
-            <button
-              v-if="!records.length"
-              class="secondary-button"
-              @click="emit('add')"
-            >
-              添加第一条登记
-            </button>
-          </div>
-          <div v-else class="table-scroll" tabindex="0" aria-label="图层登记表格，可横向滚动">
-            <table class="record-table">
-              <thead>
-                <tr>
-                  <th>图层名称 / 分类</th>
-                  <th>类型</th>
-                  <th>数据来源</th>
-                  <th>创建时间</th>
-                  <th>地图状态</th>
-                  <th class="actions-heading">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="layer in filteredRecords" :key="layer.id">
-                  <td>
-                    <div class="name-cell">
-                      <span class="file-icon"
-                        ><component
-                          :is="layer.type === 'geojson' ? FileJson : Box"
-                          :size="19"
-                          :stroke-width="1.5"
-                      /></span>
-                      <div>
-                        <strong>{{ layer.name }}</strong
-                        ><small>{{ layer.category }}</small>
-                      </div>
-                    </div>
-                  </td>
-                  <td class="nowrap">
-                    {{ layer.type === 'geojson' ? 'GeoJSON' : '3D Tiles' }}
-                  </td>
-                  <td class="source-cell">
-                    <span class="source-badge">{{
-                      layer.asset_id && layer.asset_source_kind !== 'external'
-                        ? '本地文件'
-                        : '外部地址'
-                    }}</span
-                    ><span class="data-url" :title="layer.url">{{
-                      layer.url
-                    }}</span
-                    ><small v-if="layer.source">{{ layer.source }}</small>
-                  </td>
-                  <td class="date-cell">{{ date(layer.created_at) }}</td>
-                  <td>
-                    <span
-                      class="status"
-                      :class="{
-                        ready: layer.attached && layer.status === 'ready',
-                        failed: layer.status === 'error',
-                      }"
-                      ><i></i>{{ state(layer) }}</span
-                    ><small
-                      v-if="layer.attached && layer.error"
-                      class="row-error"
-                      >{{ layer.error }}</small
-                    >
-                  </td>
-                  <td>
-                    <div class="row-actions">
-                      <button class="text-button" @click="emit('join', layer)">
-                        {{
-                          layer.attached || layer.map_attached
-                            ? '查看地图'
-                            : '加入地图'
-                        }}<ArrowUpRight :size="13" /></button
-                      ><button class="text-button" @click="emit('edit', layer)">
-                        <Pencil :size="14" aria-hidden="true" />编辑</button
-                      ><button
-                        class="text-button danger-text"
-                        :disabled="!!deleting"
-                        @click="emit('deleteRecord', layer)"
-                      >
-                        <Trash2 :size="14" aria-hidden="true" />{{ deleting === layer.id ? '正在删除' : '删除登记' }}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+        <div v-if="tab === 'records' && focusedTask" class="notice success">当前任务：{{ focusedTaskName }}<button @click="focusedTask = ''; updateTreeQuery()">显示全部任务</button></div>
+        <OemOperations :active="active" @changed="refreshAll" />
+        <section v-show="tab === 'records'" id="record-panel" role="tabpanel" aria-labelledby="record-tab">
+          <ManagementTree kind="layers" :active="active && tab === 'records'" :query="recordTreeQuery" :revision="revision + recovery + treeRevision" :layers="layers"
+            @changed="refreshAll" @edit="emit('edit', $event)" @join="emit('join', $event)" @remove-record="emit('deleteRecord', $event)" />
         </section>
-
-        <section
-          v-else-if="tab === 'assets'"
-          id="asset-panel"
-          role="tabpanel"
-          aria-labelledby="asset-tab"
-        >
-          <div class="table-description">
-            <span
-              >共 {{ total }} 份资产，本页 {{ filteredAssets.length }} 份</span
-            >
-            <p>上传与扫描更新目录快照；默认文件受保护，外部地址只移除登记。</p>
-          </div>
-          <div v-if="loading && !assets.length" class="empty-state">
-            <LoaderCircle :size="24" class="spin" /><strong
-              >正在读取资产目录</strong
-            >
-          </div>
-          <div v-else-if="error" class="empty-state">
-            <FolderOpen :size="32" :stroke-width="1.3" /><strong
-              >{{ error.startsWith('无权限：') ? '无权限查看资产目录' : '资产目录加载失败' }}</strong
-            >
-            <p>{{ error }}</p>
-          </div>
-          <div v-else-if="!filteredAssets.length" class="empty-state">
-            <FolderOpen :size="32" :stroke-width="1.3" /><strong>{{
-              stats?.asset_count || hasAssetFilters ? '没有匹配的资产' : '还没有资产'
-            }}</strong>
-            <p>
-              {{
-                stats?.asset_count || hasAssetFilters
-                  ? '调整文件名称或类型筛选。'
-                  : '上传数据后自动纳入管理，也可扫描历史存储目录。'
-              }}
-            </p>
-          </div>
-          <div v-else class="table-scroll" tabindex="0" aria-label="资产目录表格，可横向滚动">
-            <table class="asset-table">
-              <thead>
-                <tr>
-                  <th>文件资产 / 入口</th>
-                  <th>类型</th>
-                  <th>体积 / 文件数</th>
-                  <th>时间</th>
-                  <th>引用 / 状态</th>
-                  <th class="actions-heading">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="asset in filteredAssets" :key="asset.id">
-                  <td class="asset-name">
-                    <strong>{{
-                      asset.name ||
-                      asset.original_name ||
-                      '历史文件 · 原始名称未知'
-                    }}</strong
-                    ><span
-                      class="data-url"
-                      :title="asset.entry_url || asset.id"
-                      >{{ asset.entry_url || asset.id }}</span
-                    >
-                  </td>
-                  <td class="nowrap">
-                    {{
-                      asset.type === 'geojson'
-                        ? 'GeoJSON'
-                        : asset.type === '3dtiles'
-                          ? '3D Tiles'
-                          : '未知'
-                    }}
-                  </td>
-                  <td class="nowrap">
-                    <strong class="normal-weight">{{
-                      bytes(asset.byte_size)
-                    }}</strong
-                    ><small>{{ asset.file_count ?? '未知' }} 个文件</small>
-                  </td>
-                  <td class="date-cell">
-                    {{ date(asset.uploaded_at || asset.discovered_at)
-                    }}<small>{{
-                      asset.uploaded_at ? '上传时间' : '发现时间 · 上传时间未知'
-                    }}</small>
-                  </td>
-                  <td>
-                    <button
-                      class="reference-button"
-                      :aria-label="`查看 ${asset.reference_count} 条引用：${asset.original_name || asset.id}`"
-                      @click="openDetail(asset.id)"
-                    >
-                      {{ asset.reference_count }} 条引用</button
-                    ><span
-                      class="status"
-                      :class="{
-                        ready: asset.status === 'active',
-                        failed: asset.status !== 'active',
-                      }"
-                      ><i></i>{{ statusText[asset.status] }}</span
-                    ><small v-if="asset.error" class="row-error">{{
-                      asset.error
-                    }}</small>
-                  </td>
-                  <td>
-                    <div class="row-actions">
-                      <button class="text-button" @click="openDetail(asset.id)">
-                        详情</button
-                      ><button
-                        v-if="canRegister(asset)"
-                        class="text-button"
-                        @click="emit('registerAsset', asset)"
-                      >
-                        登记为图层</button
-                      ><button
-                        class="text-button danger-text"
-                        :disabled="
-                          asset.reference_count > 0 ||
-                          asset.protected ||
-                          asset.status === 'unsafe' ||
-                          deletingAsset
-                        "
-                        :title="
-                          asset.protected
-                            ? '默认资产文件受保护'
-                            : asset.reference_count
-                              ? '查看引用类型与解除方式；历史运行持续保护源版本'
-                              : asset.status === 'unsafe'
-                                ? '路径不安全，禁止删除'
-                                : '永久删除整个数据集'
-                        "
-                        @click="askDelete(asset)"
-                      >
-                        <Trash2 :size="14" aria-hidden="true" />{{
-                          asset.status === 'delete_error' ||
-                          asset.status === 'deleting'
-                            ? '重试删除'
-                            : asset.source_kind === 'external'
-                              ? '移除登记'
-                              : '彻底删除'
-                        }}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <nav class="pagination" aria-label="资产分页">
-            <button :disabled="loading || page <= 1" @click="setPage(page - 1)">
-              上一页
-            </button>
-            <span
-              >第 {{ page }} / {{ Math.max(1, Math.ceil(total / pageSize)) }} 页
-              · 每页 {{ pageSize }} 份</span
-            >
-            <button
-              :disabled="loading || page * pageSize >= total"
-              @click="setPage(page + 1)"
-            >
-              下一页
-            </button>
-          </nav>
+        <section v-show="tab === 'assets'" id="asset-panel" role="tabpanel" aria-labelledby="asset-tab">
+          <ManagementTree kind="assets" :active="active && tab === 'assets'" :query="assetTreeQuery" :revision="revision + recovery + treeRevision" :layers="layers"
+            @changed="refreshAll" @edit="emit('edit', $event)" @detail="openDetail" @register="emit('registerAsset', $event)" @delete-asset="askDelete" />
         </section>
-        <SceneManager v-else :key="sceneJump" :initial-query="sceneQuery" :active="active" :revision="recovery"
+        <SceneManager v-if="tab === 'scenes'" :key="sceneJump" :initial-query="sceneQuery" :active="active" :revision="recovery"
           @open="emit('openScene', $event)" @removed="sceneRemoved" />
       </section>
       <footer class="manager-note">
@@ -716,7 +415,7 @@ watch(
       :error="deleteError"
       :blocked="conflicts.length > 0"
       @close="cancelDelete"
-      @confirm="confirmDelete"
+      @confirm="confirmAssetDeletion"
     >
       <p class="delete-name">
         {{ pendingDelete.original_name || `历史文件资产 ${pendingDelete.id}` }}
@@ -823,7 +522,7 @@ h1 {
   background: white;
   border: 1px solid #e6ebf2;
   border-radius: 9px;
-  overflow: hidden;
+  overflow: visible;
   box-shadow: 0 2px 9px #20395d03;
 }
 .manager-tabs {
@@ -1292,8 +991,26 @@ td small {
 .stats-error { color: #b42318; }
 .filter-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #475569; min-width: 0; }
 .date-filter input { min-width: 0; max-width: 100%; font-size: 14px; }
-.table-tools { align-items: flex-end; }
-.search-field { align-self: flex-end; }
+.table-tools { align-items: flex-end; gap: 14px; padding: 18px 20px; }
+.filter-controls {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.8fr) repeat(2, minmax(120px, 1fr));
+  flex: 1 1 620px;
+  gap: 12px;
+  min-width: 0;
+}
+.filter-controls.asset-filters {
+  flex-basis: 920px;
+  grid-template-columns: minmax(200px, 1.6fr) repeat(3, minmax(100px, 1fr)) repeat(2, minmax(180px, 1.25fr));
+}
+.filter-controls .search-field { width: 100%; min-height: 40px; }
+.filter-controls .search-field input { width: 100%; font-size: 13px; }
+.filter-controls select, .filter-controls .date-filter input { width: 100%; height: 40px; font-size: 13px; }
+.filter-controls .date-filter { min-width: 0; }
+.filter-controls .date-filter input { padding: 0 9px; }
+.filter-controls .filter-field, .filter-controls .date-filter { gap: 6px; }
+.toolbar-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-shrink: 0; }
+.toolbar-actions .secondary-button { height: 40px; margin-left: 0; padding: 0 12px; font-size: 13px; }
 .search-field > span { font-size: 12px; color: #475569; }
 .table-tools > button { min-height: 40px; }
 .text-button { min-height: 36px; font-size: 14px; }
@@ -1305,6 +1022,9 @@ button, tbody tr { transition: background-color 150ms ease, color 150ms ease; }
   .stat-card:nth-child(3) { border-left: 0; }
   .stat-card:nth-child(n+3) { border-top: 1px solid var(--line); }
 }
+@media (max-width: 1100px) {
+  .filter-controls.asset-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 600px) {
   .stat-card { padding: 16px; }
   .stat-value strong { font-size: 24px; }
@@ -1314,5 +1034,9 @@ button, tbody tr { transition: background-color 150ms ease, color 150ms ease; }
   .date-filter { flex: 1 1 220px; }
   .date-filter input { width: 100%; }
   .manager-tabs > button { font-size: 14px; }
+  .table-tools { padding: 16px; }
+  .filter-controls, .filter-controls.asset-filters { flex-basis: 100%; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .toolbar-actions { width: 100%; }
+  .toolbar-actions .secondary-button { flex: 1; min-height: 44px; }
 }
 </style>

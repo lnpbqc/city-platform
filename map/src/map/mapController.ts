@@ -41,6 +41,8 @@ import {
   Quaternion,
   sampleTerrainMostDetailed,
   LabelGraphics,
+  ImageMaterialProperty,
+  Rectangle,
 } from 'cesium'
 import { tilesPlacement, type MapLayer, type Selection, type GeometryDocument, type ObjectRecord, type MapViewportFeature, type TilesGroundAnchor, type TilesPlacement } from '../layers/types.ts'
 import type { Cesium3DTile, PolygonGraphics, TerrainProvider } from 'cesium'
@@ -55,8 +57,6 @@ import type { RenderDescriptor } from '../layers/types'
 import { fetchMapGeoJSON, mapLoadError, planarGeoJSON } from './mapResource.ts'
 import { validCamera, scaleForDistance, visibleMapCenter, type NavigationInsets, type CameraState, type NavigationReading } from './mapNavigation.ts'
 import { objectIdentity, identifyFeatures } from './objectIdentity.ts'
-import { simulationGeometry } from '../simulation/simulationGeometry.ts'
-import type { NetworkRecord, RunResult } from '../simulation/simulationTypes'
 import type { TimeSeriesRecord } from '../temporal/temporalTypes'
 import { temporalColor } from '../temporal/temporal.ts'
 import { createMarkerOcclusion } from './markerOcclusion.ts'
@@ -182,6 +182,28 @@ export function createMapController(
   let terrainEnabled = options.terrain ?? true
   const entries = new Map<MapLayer, Entry>()
   let alive = true
+  let imageOverlay: Entity | undefined
+  let imageControlPoints: Entity[] = []
+  async function setImageOverlay(url: string | null, bounds?: number[], opacity = .65) {
+    if (!alive) return
+    if (imageOverlay) viewer.entities.remove(imageOverlay)
+    imageOverlay = url && bounds ? viewer.entities.add({ rectangle: {
+      coordinates: Rectangle.fromDegrees(bounds[0]!, bounds[1]!, bounds[2]!, bounds[3]!),
+      material: new ImageMaterialProperty({ image: url, transparent: true, color: Color.WHITE.withAlpha(opacity) }),
+    } }) : undefined
+    viewer.scene.requestRender()
+  }
+  function setImageControlPoints(points: (MapPoint & { label: string })[]) {
+    for (const entity of imageControlPoints) viewer.entities.remove(entity)
+    imageControlPoints = points.map(point => viewer.entities.add({
+      position: Cartesian3.fromDegrees(point.longitude, point.latitude),
+      point: { pixelSize: 12, color: Color.fromCssColorString('#2453db'), outlineColor: Color.WHITE, outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+      label: { text: point.label, font: 'bold 15px sans-serif', fillColor: Color.WHITE,
+        outlineColor: Color.fromCssColorString('#173b8c'), outlineWidth: 4, style: LabelStyle.FILL_AND_OUTLINE,
+        pixelOffset: new Cartesian2(0, -18), disableDepthTestDistance: Number.POSITIVE_INFINITY },
+    }))
+    viewer.scene.requestRender()
+  }
   let active = true
   let activityVersion = 0
   const tileCache = tilesCacheSettings(import.meta.env ?? {})
@@ -228,6 +250,7 @@ export function createMapController(
   let autoFrame = true
   let areaMode: 'box' | 'polygon' | null = null
   let areaPoints: MapPoint[] = []
+  let areaClickStarts: number[] = []
   let areaCallback: ((geometry: GeometryDocument) => void) | undefined
   let areaCancelled: (() => void) | undefined
   let boxStart: Cartesian2 | undefined
@@ -241,11 +264,6 @@ export function createMapController(
   let modelPick: ModelPick | undefined
   let tilesCalibration: TilesCalibration | undefined
   const highlightRestorers: (() => void)[] = []
-  const simulationEntities: Entity[] = []
-  const simulationEdges = new Map<Entity, string>()
-  const simulationPaths = new Map<Entity, { coordinates: number[][]; edgeIds: string[] }>()
-  const replayEntities = new Map<string, { entity: Entity; position: ConstantPositionProperty; elevated: boolean }>()
-  let simulationPick: ((identity: string) => void) | undefined
 
   const symbolEntities = () => [...viewer.entities.values, ...[...entries.values()].flatMap(entry =>
     entry.resource instanceof GeoJsonDataSource ? entry.resource.entities.values : [])]
@@ -299,87 +317,6 @@ export function createMapController(
     const entity = viewer.entities.add(options)
     prepareMarker(entity)
     return entity
-  }
-
-  function showReplay(positions: { baseline: number[] | null; blocked: number[] | null }) {
-    if (!alive) return
-    for (const role of ['baseline', 'blocked'] as const) {
-      const coordinates = positions[role]
-      const current = replayEntities.get(role)
-      if (!coordinates) {
-        if (current) { viewer.entities.remove(current.entity); replayEntities.delete(role) }
-        continue
-      }
-      const value = Cartesian3.fromDegrees(coordinates[0]!, coordinates[1]!, coordinates[2] ?? 0)
-      const elevated = coordinates.length > 2
-      const reference = elevated ? HeightReference.NONE : HeightReference.CLAMP_TO_TERRAIN
-      if (current) {
-        current.position.setValue(value)
-        if (current.elevated !== elevated) {
-          current.entity.billboard!.heightReference = new ConstantProperty(reference)
-          current.entity.label!.heightReference = new ConstantProperty(reference)
-          current.elevated = elevated
-        }
-      } else {
-        const position = new ConstantPositionProperty(value)
-        const entity = addEntity({ position, properties: { simulation_role: `replay_${role}` },
-          point: { pixelSize: role === 'baseline' ? 17 : 10, color: Color.fromCssColorString(role === 'baseline' ? '#2563eb' : '#f59e0b'),
-            outlineColor: Color.WHITE, outlineWidth: 2, heightReference: reference },
-          label: { text: role === 'baseline' ? '基准' : '阻断后', font: '12px sans-serif', heightReference: reference,
-            fillColor: Color.WHITE, showBackground: true, backgroundColor: Color.fromCssColorString('#29405a').withAlpha(0.85),
-            pixelOffset: new Cartesian2(role === 'baseline' ? -28 : 30, 18) } })
-        replayEntities.set(role, { entity, position, elevated })
-      }
-    }
-    viewer.scene.requestRender()
-  }
-
-  function showSimulation(network: NetworkRecord | null, blocked: string[] = [], result: RunResult | null = null,
-                          onEdge?: (identity: string) => void, endpoints: { origin?: string; destination?: string; selectedNode?: string } = {}) {
-    for (const entity of simulationEntities) viewer.entities.remove(entity)
-    simulationEntities.length = 0
-    simulationEdges.clear()
-    simulationPaths.clear()
-    simulationPick = onEdge
-    if (!network || !alive) { viewer.scene.requestRender(); return }
-    const geometry = simulationGeometry(network, blocked, result)
-    const point = (coordinates: number[]) => Cartesian3.fromDegrees(coordinates[0]!, coordinates[1]!, coordinates[2] ?? 0)
-    const add = (options: NonNullable<ConstructorParameters<typeof Entity>[0]>, edgeId?: string) => {
-      const entity = addEntity(options)
-      simulationEntities.push(entity)
-      if (edgeId) simulationEdges.set(entity, edgeId)
-      return entity
-    }
-    const line = (coordinates: number[][], color: string, width: number, role: string, edgeId: string) => add({
-      polyline: { positions: coordinates.map(point), width, material: Color.fromCssColorString(color),
-        clampToGround: coordinates.every(position => position.length === 2) },
-      properties: { simulation_role: role, edge_id: edgeId },
-    }, edgeId)
-    for (const edge of geometry.edges)
-      line(edge.coordinates, edge.blocked ? '#dc2626' : '#64748b', edge.blocked ? 5 : 3, 'network', edge.id)
-    for (const path of geometry.paths) {
-      if (path.coordinates.length > 1) {
-        const entity = add({ polyline: { positions: path.coordinates.map(point), width: path.role === 'baseline' ? 9 : 4,
-          material: Color.fromCssColorString(path.color), clampToGround: path.coordinates.every(position => position.length === 2) },
-          properties: { simulation_role: path.role } })
-        simulationPaths.set(entity, { coordinates: path.coordinates, edgeIds: path.edgeIds })
-      }
-      if (path.coordinates.length === 1) add({ position: point(path.coordinates[0]!),
-        point: { pixelSize: path.role === 'baseline' ? 22 : 12, color: Color.fromCssColorString(path.color), heightReference: HeightReference.CLAMP_TO_TERRAIN } })
-    }
-    const important = new Set([endpoints.origin ?? geometry.paths[0]?.path[0] ?? network.nodes[0]?.id,
-      endpoints.destination ?? geometry.paths[0]?.path.at(-1) ?? network.nodes.at(-1)?.id, endpoints.selectedNode])
-    for (const edge of network.edges) if (blocked.includes(edge.id)) { important.add(edge.source); important.add(edge.target) }
-    for (const node of network.nodes) add({ position: point(node.coordinates),
-      point: { pixelSize: 7, color: Color.WHITE, outlineColor: Color.fromCssColorString('#334155'), outlineWidth: 2, heightReference: HeightReference.CLAMP_TO_TERRAIN },
-      ...(important.has(node.id) ? { label: { text: node.id, font: '14px sans-serif', fillColor: Color.fromCssColorString('#0f172a'),
-        showBackground: true, backgroundColor: Color.WHITE.withAlpha(0.9), pixelOffset: new Cartesian2(0, -20), heightReference: HeightReference.CLAMP_TO_TERRAIN } } : {}) })
-    for (const edge of geometry.edges.filter(edge => edge.blocked)) add({ position: point(edge.midpoint),
-      label: { text: '×', font: 'bold 32px sans-serif', fillColor: Color.fromCssColorString('#dc2626'),
-        showBackground: true, backgroundColor: Color.WHITE.withAlpha(0.9), heightReference: HeightReference.CLAMP_TO_TERRAIN },
-      properties: { simulation_role: 'blocked_edge', edge_id: edge.id },
-    }, edge.id)
-    viewer.scene.requestRender()
   }
 
   function restoreHighlights() {
@@ -722,6 +659,7 @@ export function createMapController(
     if (!areaMode) return
     areaMode = null
     areaPoints = []
+    areaClickStarts = []
     boxStart = undefined
     areaCallback = undefined
     areaHandler?.destroy()
@@ -754,6 +692,16 @@ export function createMapController(
     areaHandler = new ScreenSpaceEventHandler(areaSurface)
     for (const type of [ScreenSpaceEventType.LEFT_CLICK, ScreenSpaceEventType.LEFT_DOWN, ScreenSpaceEventType.LEFT_UP, ScreenSpaceEventType.MOUSE_MOVE])
       areaHandler.setInputAction(handler.getInputAction(type), type)
+    areaHandler.setInputAction((event: { position: Cartesian2 }) => {
+      if (!alive || areaMode !== 'polygon') return
+      // Cesium emits two single clicks before a double-click, possibly a few pixels apart.
+      areaPoints.length = areaClickStarts[0] ?? areaPoints.length
+      areaClickStarts = []
+      const point = groundPoint(event.position)
+      if (point) areaPoints.push(point)
+      drawDraft(areaPoints)
+      finishAreaSelection()
+    }, ScreenSpaceEventType.LEFT_DOUBLE_CLICK)
   }
   function finishAreaSelection() {
     if (!alive || !areaMode) return false
@@ -1556,7 +1504,7 @@ export function createMapController(
       const wasVisible = viewportEntry.viewportVisible
       viewportEntry.viewportVisible = layer.visible
       if (wasVisible === false && layer.visible) void refreshViewport(layer, viewportEntry)
-      if (!layer.visible) { viewportEntry.viewAbort?.abort(); if (selectedOverlayLayer === layer.id) clearSelectedOverlay() }
+      if (!layer.visible) { viewportEntry.viewAbort?.abort(); void refreshViewport(layer, viewportEntry); if (selectedOverlayLayer === layer.id) clearSelectedOverlay() }
     }
     restoreHighlights()
     if (layer.id === 'basemap') {
@@ -1800,7 +1748,15 @@ export function createMapController(
   }
 
   async function refreshViewport(layer: MapLayer, entry: Entry) {
-    if (!active || !entryCurrent(layer, entry) || (entry.sourceKey && entry.sourceKey !== sourceKey(layer)) || !layer.visible) return
+    if (!entryCurrent(layer, entry) || (entry.sourceKey && entry.sourceKey !== sourceKey(layer))) return
+    if (!active || !layer.visible) {
+      if (!entry.resource && layer.status !== 'error') {
+        layer.status = 'idle'
+        layer.progress = null
+        layer.loadPhase = active ? '显示图层后读取当前视野' : '返回地图后读取当前视野'
+      }
+      return
+    }
     const visibleBounds = viewportBounds()
     const protection = expandBounds(visibleBounds)
     const mpp = layer.static === false ? metersPerPixel() : stableMetersPerPixel()
@@ -1834,6 +1790,7 @@ export function createMapController(
     const current = () => active && entryCurrent(layer, entry) && (!entry.sourceKey || entry.sourceKey === sourceKey(layer)) && entry.viewVersion === version && !abort.signal.aborted
     let pending: GeoJsonDataSource | undefined
     try {
+      if (!entry.resource) layer.status = 'loading'
       layer.loadPhase = '正在读取当前视野'
       let data: import('../layers/types').MapViewportResult | undefined
       let usedTiles = false
@@ -2297,6 +2254,8 @@ export function createMapController(
     roadPickAbort?.abort()
     if (areaMode) {
       if (areaMode === 'polygon') {
+        areaClickStarts.push(areaPoints.length)
+        if (areaClickStarts.length > 2) areaClickStarts.shift()
         const point = groundPoint(event.position)
         if (point) { areaPoints.push(point); drawDraft(areaPoints) }
         else onNotice('此处没有可选择的地面，请在地面添加顶点。')
@@ -2325,26 +2284,6 @@ export function createMapController(
     }
     const picked = viewer.scene.pick(event.position)
     if (modelPick?.marker && picked?.id === modelPick.marker) return
-    if (picked?.id && [...replayEntities.values()].some(item => item.entity === picked.id)) return
-    if (picked?.id && simulationEntities.includes(picked.id)) {
-      let identity = simulationEdges.get(picked.id)
-      const path = simulationPaths.get(picked.id)
-      if (path) {
-        let nearest = Infinity
-        for (let index = 0; index < path.edgeIds.length; index++) {
-          const start = viewer.scene.cartesianToCanvasCoordinates?.(Cartesian3.fromDegrees(...path.coordinates[index] as [number, number, number?]))
-          const end = viewer.scene.cartesianToCanvasCoordinates?.(Cartesian3.fromDegrees(...path.coordinates[index + 1] as [number, number, number?]))
-          if (!start || !end) continue
-          const dx = end.x - start.x, dy = end.y - start.y
-          const ratio = Math.max(0, Math.min(1, ((event.position.x - start.x) * dx + (event.position.y - start.y) * dy) / (dx * dx + dy * dy || 1)))
-          const distance = (event.position.x - start.x - ratio * dx) ** 2 + (event.position.y - start.y - ratio * dy) ** 2
-          if (distance < nearest) { nearest = distance; identity = path.edgeIds[index] }
-        }
-        identity ??= path.edgeIds[0]
-      }
-      if (identity) simulationPick?.(identity)
-      return
-    }
     if (!picked || (pointMarker && picked.id === pointMarker)) {
       highlightObjects(null, [])
       onPick(null)
@@ -2516,8 +2455,7 @@ export function createMapController(
     cancelAreaSelection()
     highlightObjects(null, [])
     cancelPointPicking()
-    showSimulation(null)
-    showReplay({ baseline: null, blocked: null })
+    imageControlPoints = []
     alive = false
     clearInterval(releaseTimer)
     markerOcclusion.destroy()
@@ -2539,6 +2477,13 @@ export function createMapController(
     viewer.destroy()
   }
   return {
+    setImageOverlay,
+    setImageControlPoints,
+    setImageOverlayOpacity(value: number) {
+      if (imageOverlay?.rectangle?.material instanceof ImageMaterialProperty)
+        imageOverlay.rectangle.material.color = new ConstantProperty(Color.WHITE.withAlpha(Math.max(0, Math.min(1, value))))
+      viewer.scene.requestRender()
+    },
     setActive,
     resume() {
       if (alive) {
@@ -2581,8 +2526,6 @@ export function createMapController(
     highlightObjects,
     focusObject,
     showSelectedPoi,
-    showSimulation,
-    showReplay,
     showTemporal,
     syncOrder,
     locate,
@@ -2618,6 +2561,13 @@ export function createMapController(
     setRegionBoundary,
     setTerrain,
     setBasemap: basemapSwitcher.setBasemap,
+    getImagerySource: basemapSwitcher.getImagerySource,
+    getImageryMetersPerPixel() {
+      const latitude = viewer.camera.positionCartographic.latitude
+      const height = viewer.camera.positionCartographic.height
+      const fovy = viewer.camera.frustum instanceof PerspectiveFrustum ? viewer.camera.frustum.fovy ?? Math.PI / 3 : Math.PI / 3
+      return Math.max(.01, 2 * height * Math.tan(fovy / 2) / Math.max(1, viewer.canvas.clientHeight) / Math.max(.1, Math.cos(latitude)))
+    },
     zoom,
     setMode,
     tilt,

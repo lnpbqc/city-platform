@@ -19,7 +19,7 @@ def list_assets(
     session: SessionDep,
     page: Annotated[int | None, Query(ge=1)] = None,
     page_size: Annotated[int | None, Query(ge=1, le=100)] = None,
-    type: Literal["geojson", "3dtiles", "network", "unknown"] | None = None,
+    type: Literal["geojson", "3dtiles", "network", "raster", "unknown"] | None = None,
     status: Literal["active", "ready", "deleting", "delete_error", "missing", "unsafe"] | None = None,
     q: Annotated[str | None, Query(max_length=500)] = None,
     from_time: Annotated[AwareDatetime | None, Query(alias="from")] = None,

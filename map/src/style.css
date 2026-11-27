@@ -71,6 +71,12 @@ input[type='range'] {
 input[type='range']:focus-visible {
   outline-offset: 4px;
 }
+input.selection-checkbox { appearance: none; width: 16px; height: 16px; margin: 0; border: 1.5px solid #899ab2; border-radius: 4px; background: white; position: relative; cursor: pointer; flex-shrink: 0; }
+input.selection-checkbox:checked, input.selection-checkbox:indeterminate { background: var(--blue); border-color: var(--blue); }
+input.selection-checkbox:checked::after { content: ''; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid white; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+input.selection-checkbox:indeterminate::after { content: ''; position: absolute; left: 2.5px; top: 5.5px; width: 8px; height: 2px; background: white; }
+input.selection-checkbox:disabled { cursor: not-allowed; border-color: #a6b2c1; background: #e8edf3; }
+input.selection-checkbox:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 button {
   transition:
     background 0.16s,

@@ -130,6 +130,23 @@ const record = {
   source: '合成',
 }
 
+test('OEM publication versions preserve attached, hidden and detached states before opening the map', async t => {
+  records = [false, true, true].map((attached, index) => ({ ...record, id: `oem-${index}`, origin: 'simulation',
+    group_id: 'task-group', task_id: 'task', asset: { asset_id: `class-${index}`, version: '1.0.0' },
+    map_attached: attached, map_visible: index === 2, map_opacity: .3 + index * .2 }))
+  const expected = records.map(row => [row.map_attached, row.map_visible, row.map_opacity])
+  const { app, catalog, calls, setControllerReady } = setup({ controller: false })
+  t.after(() => app.unmount())
+  await flush()
+  records = records.map(row => ({ ...row, asset: { ...row.asset, version: '2.0.0' }, url: row.url + '?version=2' }))
+  await catalog.refreshCatalog()
+  assert.deepEqual(records.map(row => [row.map_attached, row.map_visible, row.map_opacity]), expected)
+  assert.deepEqual(saves, [])
+  setControllerReady(); await catalog.controllerReady()
+  assert.equal(calls.load, 2)
+  assert.deepEqual(catalog.layers.value.map(row => [row.attached, row.visible, row.opacity]), expected)
+})
+
 test('a calibrated asset update reloads every attached layer and keeps presentation settings', async t => {
   records = ['first', 'second'].map((id, index) => ({
     ...record, id, type: '3dtiles', asset: { asset_id: 'shared', version: '1.0.0' },

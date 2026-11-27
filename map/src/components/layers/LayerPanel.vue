@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import UiTooltip from '../common/UiTooltip.vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   Layers,
   Plus,
@@ -14,24 +14,31 @@ import {
   Eye,
   EyeOff,
   Minus,
+  FolderOpen,
+  ScanLine,
+  Trash2,
+  ListChecks,
 } from '@lucide/vue'
 import LayerItem from './LayerItem.vue'
+import ConfirmDialog from '../common/ConfirmDialog.vue'
 import type { MapLayer } from '../../layers/types'
-import { layerGroups, moveTarget } from '../../layers/layerTree'
+import { layerGroups, moveTarget, layerOrigin } from '../../layers/layerTree'
+import { nestedThematicGroups } from '../../oem/oemState'
 const props = defineProps<{
   layers: MapLayer[]
   open: boolean
-  filter: 'all' | 'mine'
+  filter: 'ordinary' | 'simulation'
   backend: 'loading' | 'online' | 'offline'
   catalogError: string
   ordering: boolean
   orderError: string
   allowCalibration?: boolean
+  focusTaskId?: string
   blockedTilesAsset?: string
 }>()
 const emit = defineEmits<{
   'update:open': [value: boolean]
-  'update:filter': [value: 'all' | 'mine']
+  'update:filter': [value: 'ordinary' | 'simulation']
   add: []
   refresh: []
   toggle: [layer: MapLayer]
@@ -45,27 +52,49 @@ const emit = defineEmits<{
 }>()
 const search = ref('')
 const folded = ref(new Set<string>())
-const visibleLayers = computed(() =>
-  props.layers.filter(
-    (layer) =>
-      layer.id !== 'basemap' &&
-      layer.attached &&
-      (props.filter !== 'mine' || !layer.builtin) &&
-      `${layer.name} ${layer.category}`
-        .toLowerCase()
-        .includes(search.value.toLowerCase()),
-  ),
-)
-const groups = computed(() => layerGroups(visibleLayers.value).filter(group => group.layers.length).map(group => {
-  const members = props.layers.filter(layer => layer.id !== 'basemap' && layer.attached && layer.category === group.category)
-  const count = members.filter(layer => layer.visible).length
-  return { ...group, visibility: count === 0 ? false : count === members.length ? true : 'mixed' as const }
-}))
-function toggleGroupVisibility(category: string) {
-  const members = props.layers.filter(layer => layer.id !== 'basemap' && layer.attached && layer.category === category)
+const selected = ref(new Set<string>())
+const confirmRemoval = ref(false)
+const bulk = ref(false)
+function toggleBulk() { bulk.value = !bulk.value; selected.value = new Set() }
+const managedLayers = computed(() => props.layers.filter(layer => layer.id !== 'basemap' && layer.attached
+  && layerOrigin(layer) === (props.filter === 'simulation' ? 'simulation' : 'ordinary')))
+const visibleLayers = computed(() => managedLayers.value.filter(layer =>
+  `${layer.name} ${layer.category} ${layer.group_name ?? ''}`.toLowerCase().includes(search.value.toLowerCase())))
+const groups = computed(() => {
+  const rows = props.filter === 'simulation'
+    ? [{ category: '遥感解译', layers: visibleLayers.value }]
+    : layerGroups(visibleLayers.value)
+  return rows.filter(group => group.layers.length).map(group => {
+    const members = managedLayers.value.filter(layer => props.filter === 'simulation' || layer.category === group.category)
+    const count = members.filter(layer => layer.visible).length
+    return { ...group, regions: nestedThematicGroups(group.layers), visibility: count === 0 ? false : count === members.length ? true : 'mixed' as const }
+  })
+})
+function toggleRegionVisibility(id: string) {
+  const members = managedLayers.value.filter(layer => layer.group_id === id)
   const visible = !members.some(layer => layer.visible)
   for (const layer of members) if (layer.visible !== visible) emit('toggle', layer)
 }
+function toggleGroupVisibility(category: string) {
+  const members = managedLayers.value.filter(layer => props.filter === 'simulation' || layer.category === category)
+  const visible = !members.some(layer => layer.visible)
+  for (const layer of members) if (layer.visible !== visible) emit('toggle', layer)
+}
+function selectMembers(layers: MapLayer[], value: boolean) {
+  const next = new Set(selected.value)
+  for (const layer of layers) value ? next.add(layer.id) : next.delete(layer.id)
+  selected.value = next
+}
+function removeSelected() {
+  for (const layer of managedLayers.value) if (selected.value.has(layer.id)) emit('remove', layer)
+  selected.value = new Set(); confirmRemoval.value = false
+}
+watch([() => props.filter, search], () => { selected.value = new Set() })
+watch([() => props.focusTaskId, () => props.layers], () => {
+  if (!props.focusTaskId) return
+  folded.value.delete('遥感解译')
+  for (const layer of props.layers) if (layer.task_id === props.focusTaskId && layer.group_id) folded.value.delete(`region:${layer.group_id}`)
+})
 function toggleGroup(category: string) {
   if (folded.value.has(category)) folded.value.delete(category)
   else folded.value.add(category)
@@ -73,7 +102,7 @@ function toggleGroup(category: string) {
 </script>
 
 <template>
-  <Transition name="floating-panel"><aside v-if="open" class="layer-panel panel">
+  <Transition name="floating-panel"><aside v-if="open" class="layer-panel panel" :class="{ 'is-bulk': bulk }">
     <header class="panel-heading">
       <div>
         <Layers :size="18" />
@@ -81,6 +110,7 @@ function toggleGroup(category: string) {
         <span class="count">{{ visibleLayers.length }}</span>
       </div>
       <div class="panel-heading-actions">
+      <UiTooltip :text="bulk ? '完成批量管理' : '批量管理'"><button class="icon-button" :aria-label="bulk ? '完成批量管理' : '批量管理图层'" :aria-pressed="bulk" @click="toggleBulk"><ListChecks :size="17" /></button></UiTooltip>
       <button class="primary-button add-data" aria-label="添加图层" @click="emit('add')"><Plus :size="16" aria-hidden="true" />添加</button>
       <UiTooltip text="收起图层面板"><button
         class="icon-button"
@@ -107,19 +137,11 @@ function toggleGroup(category: string) {
         </button></UiTooltip>
       </div>
     </div>
-    <div class="layer-tabs">
-      <button
-        :class="{ active: filter === 'all' }"
-        @click="emit('update:filter', 'all')"
-      >
-        全部</button
-      ><button
-        :class="{ active: filter === 'mine' }"
-        @click="emit('update:filter', 'mine')"
-      >
-        自定义
-      </button>
+    <div class="layer-tabs" role="tablist" aria-label="图层管理来源">
+      <button role="tab" :aria-selected="filter !== 'simulation'" :class="{ active: filter !== 'simulation' }" @click="emit('update:filter', 'ordinary')">普通图层</button>
+      <button role="tab" :aria-selected="filter === 'simulation'" :class="{ active: filter === 'simulation' }" @click="emit('update:filter', 'simulation')">仿真推演</button>
     </div>
+    <div v-if="bulk" class="selection-bar"><span>已选 {{ selected.size }} 个图层</span><button v-if="selected.size" @click="confirmRemoval = true"><Trash2 :size="14" />移除所选图层</button><button @click="toggleBulk">完成批量</button></div>
     <div class="layer-scroll map-panel-scroll" role="region" aria-label="图层列表" tabindex="0">
       <div v-if="!visibleLayers.length" class="empty-state">
         <Layers :size="28" /><strong>{{
@@ -132,9 +154,10 @@ function toggleGroup(category: string) {
       <section
         v-for="group in groups"
         :key="group.category"
-        class="layer-group"
+        class="layer-group" :class="{ 'simulation-group': filter === 'simulation' }"
       >
-        <div class="group-heading">
+        <div class="group-heading topic-heading">
+        <input v-if="bulk" class="selection-checkbox" type="checkbox" :aria-label="`选择${group.category}匹配图层`" :checked="group.layers.every(layer => selected.has(layer.id))" :indeterminate="group.layers.some(layer => selected.has(layer.id)) && !group.layers.every(layer => selected.has(layer.id))" @change="selectMembers(group.layers, ($event.target as HTMLInputElement).checked)" />
         <button
           class="group-title"
           :aria-label="`折叠或展开${group.category}分类`"
@@ -144,8 +167,8 @@ function toggleGroup(category: string) {
           <ChevronRight
             v-if="folded.has(group.category)"
             :size="14"
-          /><ChevronDown v-else :size="14" /><span>{{ group.category }}</span
-          ><span>{{ group.layers.length }}</span>
+          /><ChevronDown v-else :size="14" /><ScanLine v-if="filter === 'simulation'" :size="15" aria-hidden="true" /><span>{{ group.category }}</span
+          ><span>{{ group.layers.length }} {{ filter === 'simulation' ? '类' : '层' }}</span>
         </button>
         <UiTooltip :text="group.visibility === 'mixed' ? '部分可见，点击隐藏整组' : group.visibility ? '隐藏整组' : '显示整组'">
           <button class="group-visibility icon-button" type="button"
@@ -158,9 +181,9 @@ function toggleGroup(category: string) {
         </UiTooltip>
         </div>
         <div v-if="!folded.has(group.category)">
+          <div v-for="layer in group.layers.filter(item => !item.group_id)" :key="layer.id" class="layer-select-row" :class="{ checked: selected.has(layer.id) }">
+          <input v-if="bulk" class="selection-checkbox" type="checkbox" :aria-label="`选择图层${layer.name}`" :checked="selected.has(layer.id)" @change="selectMembers([layer], ($event.target as HTMLInputElement).checked)" />
           <LayerItem
-            v-for="layer in group.layers"
-            :key="layer.id"
             :layer="layer"
             :can-move-up="moveTarget(layers, layer, -1) !== null"
             :can-move-down="moveTarget(layers, layer, 1) !== null"
@@ -175,7 +198,29 @@ function toggleGroup(category: string) {
             @road-max-level="emit('roadMaxLevel', layer, $event)"
             @calibrate="emit('calibrate', layer)"
             @move="emit('move', layer, $event)"
-          />
+          /></div>
+          <section v-for="region in group.regions" :key="region.id" class="thematic-region">
+            <div class="group-heading task-heading">
+              <input v-if="bulk" class="selection-checkbox" type="checkbox" :aria-label="`选择${region.name}任务匹配图层`" :checked="region.layers.every(layer => selected.has(layer.id))" :indeterminate="region.layers.some(layer => selected.has(layer.id)) && !region.layers.every(layer => selected.has(layer.id))" @change="selectMembers(region.layers, ($event.target as HTMLInputElement).checked)" />
+              <button class="group-title" :aria-label="`折叠或展开${region.name}任务`" :aria-expanded="!folded.has(`region:${region.id}`)" @click="toggleGroup(`region:${region.id}`)">
+                <ChevronRight v-if="folded.has(`region:${region.id}`)" :size="14" /><ChevronDown v-else :size="14" />
+                <FolderOpen :size="15" aria-hidden="true" /><span>{{ region.name }}</span><span>{{ region.layers.length }} 类</span>
+              </button>
+              <button class="group-visibility icon-button" :aria-label="`${region.visibility ? '隐藏' : '显示'}${region.name}任务`" :aria-pressed="region.visibility" @click="toggleRegionVisibility(region.id)">
+                <Minus v-if="region.visibility === 'mixed'" :size="16" /><Eye v-else-if="region.visibility" :size="16" /><EyeOff v-else :size="16" />
+              </button>
+            </div>
+            <div v-if="!folded.has(`region:${region.id}`)">
+              <div v-for="layer in region.layers" :key="layer.id" class="layer-select-row" :class="{ checked: selected.has(layer.id) }">
+              <input v-if="bulk" class="selection-checkbox" type="checkbox" :aria-label="`选择图层${layer.name}`" :checked="selected.has(layer.id)" @change="selectMembers([layer], ($event.target as HTMLInputElement).checked)" />
+              <LayerItem :layer="layer"
+                :can-move-up="moveTarget(layers, layer, -1) !== null" :can-move-down="moveTarget(layers, layer, 1) !== null"
+                :ordering="ordering" :allow-calibration="false"
+                @toggle="emit('toggle', layer)" @load="emit('load', layer)" @locate="emit('locate', layer)"
+                @remove="emit('remove', layer)" @opacity="emit('opacity', layer, $event)"
+                @road-max-level="emit('roadMaxLevel', layer, $event)" @move="emit('move', layer, $event)" /></div>
+            </div>
+          </section>
         </div>
       </section>
     </div>
@@ -204,6 +249,9 @@ function toggleGroup(category: string) {
       </p>
     </footer>
   </aside></Transition>
+  <ConfirmDialog v-if="confirmRemoval" title="移除所选图层？" confirm-label="确认移除" :busy="false" tone="primary" @close="confirmRemoval = false" @confirm="removeSelected">
+    将从地图移除 {{ selected.size }} 个图层，任务、登记和资产文件保留，可在“我的数据”中重新加入。
+  </ConfirmDialog>
   <UiTooltip v-if="!open" class="layer-reopen-slot" text="展开图层面板"><button
     class="panel-reopen panel icon-button"
     aria-label="展开图层面板"
@@ -214,6 +262,37 @@ function toggleGroup(category: string) {
 </template>
 
 <style scoped>
+.group-heading { display: grid !important; grid-template-columns: 0 minmax(0, 1fr) 32px; min-height: 44px; padding: 0 8px !important; background: #eef1f6; }
+.is-bulk .group-heading { grid-template-columns: 28px minmax(0, 1fr) 32px; }
+.group-heading > input { grid-column: 1; justify-self: center; margin: 0 !important; }
+.group-heading > .group-title { grid-column: 2; padding: 0 4px; font-size: 12px; color: #334155; justify-content: flex-start; }
+.group-heading > :last-child { grid-column: 3; }
+.group-title span:last-child { font-size: 12px !important; color: #52637b !important; }
+.layer-panel .group-heading:hover, .layer-panel .layer-select-row:hover { background: #edf3ff; }
+.layer-panel .layer-select-row { display: grid; grid-template-columns: 0 minmax(0, 1fr); padding: 0 8px; border-left: 0; }
+.layer-panel.is-bulk .layer-select-row { grid-template-columns: 28px minmax(0, 1fr); }
+.layer-panel .layer-select-row > input { grid-column: 1; justify-self: center; margin: 18px 0 0; }
+.layer-panel .layer-select-row > :deep(article) { grid-column: 2; width: 100%; }
+.layer-panel .thematic-region { margin-left: 0; border-left: 0; }
+.layer-panel .task-heading { background: #f7f9fc; margin-top: 0; }
+.layer-panel .task-heading .group-title { padding-left: 14px; }
+.layer-panel .thematic-region .layer-select-row > :deep(article) { padding-left: 20px; }
+.layer-panel .layer-select-row.checked { background: #e1ebff; box-shadow: inset 3px 0 var(--blue); }
+.layer-panel .simulation-group > .topic-heading { background: #eef1f6; }
+.layer-panel .layer-tabs button, .layer-panel .search-field input { font-size: 12px; }
+.layer-panel .search-field input::placeholder { color: #64748b; }
+.layer-select-row { display: flex; align-items: flex-start; padding-left: 8px; border-left: 2px solid transparent; }
+.layer-select-row > :deep(article), .layer-select-row > :deep(.layer-item) { flex: 1; min-width: 0; }
+.layer-select-row.checked { background: #e8efff; border-left-color: var(--blue); }
+.layer-select-row > input { margin-top: 20px; flex-shrink: 0; }
+.group-heading > input { margin-left: 7px; flex-shrink: 0; }
+input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--blue); }
+.simulation-group > .topic-heading { background: #e8efff; border-block: 1px solid #c7d8ff; }
+.task-heading { background: #f1f5f9; border-block: 1px solid #d8e1ec; margin-top: 5px; }
+.thematic-region { margin-left: 10px; border-left: 2px solid #bdcce0; }
+.selection-bar { display: flex; align-items: center; gap: 8px; padding: 9px 12px; flex-wrap: wrap; background: #edf3ff; font-size: 12px; color: #1e3a70; }
+.selection-bar button { display: inline-flex; align-items: center; gap: 4px; text-decoration: underline; }
+
 .order-error { color: #a55145; }
 .layer-panel {
   position: absolute;
@@ -250,7 +329,7 @@ function toggleGroup(category: string) {
 }
 .count {
   font-size: 10px;
-  color: #8a95a5;
+  color: #475569;
   background: #f1f4f8;
   min-width: 20px;
   text-align: center;
@@ -272,7 +351,7 @@ function toggleGroup(category: string) {
   display: flex;
   align-items: center;
   background: #f6f8fb;
-  color: #96a1b0;
+  color: #475569;
   border: 1px solid #edf0f4;
   border-radius: 5px;
   gap: 7px;
@@ -310,7 +389,7 @@ function toggleGroup(category: string) {
   position: relative;
   height: 42px;
   font-size: 11px;
-  color: #8a95a5;
+  color: #475569;
   padding: 0 2px;
 }
 .layer-tabs button.active {

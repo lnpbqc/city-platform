@@ -21,6 +21,9 @@ class SceneLayerState(BaseModel):
     layer_id: str = Field(min_length=1)
     name: str | None = Field(default=None, max_length=120)
     category: str | None = Field(default=None, max_length=80)
+    group_id: str | None = None
+    group_name: str | None = Field(default=None, max_length=120)
+    class_id: int | None = Field(default=None, ge=1, le=8)
     asset: AssetVersionRef | None
     map_attached: bool
     map_visible: bool
@@ -34,7 +37,7 @@ class SceneLayerState(BaseModel):
     @model_serializer(mode='wrap')
     def serialize_layer(self, handler):
         result = handler(self)
-        for key in ('name', 'category'):
+        for key in ('name', 'category', 'group_id', 'group_name', 'class_id'):
             if result.get(key) is None:
                 result.pop(key, None)
         if self.tiles_align_to_terrain is None:
@@ -52,7 +55,7 @@ class SceneLayerState(BaseModel):
         return value
 
 
-class SimulationParams(BaseModel):
+class SceneParams(BaseModel):
     mode: Literal["car"] = "car"
 
 
@@ -61,14 +64,14 @@ class SceneInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     camera: CameraState
     layers: list[SceneLayerState]
-    network: AssetVersionRef | None
-    origin: str | None
-    destination: str | None
-    blocked_edges: list[str] = Field(default_factory=list)
-    params: SimulationParams = Field(default_factory=SimulationParams)
+    network: None = None
+    origin: None = None
+    destination: None = None
+    blocked_edges: list[str] = Field(default_factory=list, max_length=0)
+    params: SceneParams = Field(default_factory=SceneParams)
     seed: int = 0
     current_time: AwareDatetime | None = None
-    run_id: str | None = None
+    run_id: None = None
 
     @field_validator("name")
     @classmethod

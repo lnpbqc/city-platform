@@ -9,22 +9,21 @@ from sqlalchemy.orm import Session
 
 from app.main import app
 from app.models import Asset
-from test_runs import paused_queue, queued_client  # noqa: F401
 
 
 @pytest.mark.parametrize("legacy", [True, False])
-def test_overview_reads_one_snapshot_during_asset_deletion(queued_client, monkeypatch, legacy):
+def test_overview_reads_one_snapshot_during_asset_deletion(client, monkeypatch, legacy):
     data = {"type": "FeatureCollection", "features": [
         {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [value, value]}}
         for value in (0.25, 0.75)
     ]}
-    response = queued_client.post("/api/layers/upload", data={"name": "统计快照", "type": "geojson"},
+    response = client.post("/api/layers/upload", data={"name": "统计快照", "type": "geojson"},
                                   files={"file": ("points.geojson", json.dumps(data).encode(), "application/json")})
     assert response.status_code == 201, response.text
     layer = response.json()
     identity = layer["asset_id"]
-    assert queued_client.delete(f"/api/layers/{layer['id']}").status_code == 204
-    baseline = queued_client.get("/api/stats/overview").json()
+    assert client.delete(f"/api/layers/{layer['id']}").status_code == 204
+    baseline = client.get("/api/stats/overview").json()
     assert baseline["asset_count"] == 1 and baseline["object_count"] == 2
     assert baseline["total_byte_size"] > 0
 

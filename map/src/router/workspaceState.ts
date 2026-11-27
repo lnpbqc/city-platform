@@ -3,7 +3,7 @@ import { ApiError } from '../api/api.ts'
 import { publishApiEvent } from '../api/apiEvents.ts'
 import { validCamera, type CameraState, type MapView } from '../map/mapNavigation.ts'
 import { localTime } from '../temporal/temporal.ts'
-import type { SceneInput } from '../simulation/simulationTypes'
+import type { SceneInput } from '../workspace/sceneTypes'
 import type { TimeResolution } from '../temporal/temporalTypes'
 
 export interface WorkspaceState {

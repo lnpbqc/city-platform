@@ -14,11 +14,16 @@ class LegendItem(BaseModel):
 
 
 class LayerCatalogOutput(BaseModel):
+    origin: str = 'ordinary'
+    task_id: str | None = None
     display_summary: dict[str, int] | None = None
     render: dict | None = None
     id: str
     name: str
     category: str
+    group_id: str | None = None
+    group_name: str | None = None
+    class_id: int | None = None
     type: str
     asset: AssetVersionRef | None
     url: str | None
@@ -70,7 +75,9 @@ class LayerOutput(LayerInput):
     created_at: datetime
     asset_id: str | None
     asset_version: str | None
-    asset_source_kind: Literal["default", "upload", "external"] | None
+    asset_source_kind: Literal["default", "upload", "external", "generated"] | None
+    group_id: str | None = None
+    class_id: int | None = None
     map_attached: bool
     map_visible: bool
     map_opacity: float

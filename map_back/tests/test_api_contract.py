@@ -14,7 +14,7 @@ def test_service_version_and_health_have_trace_headers(client):
     assert health.json() == {"status": "ok"}
     assert version.status_code == 200
     assert version.json() == {"service_version": "0.2.0", "api_version": "1.0",
-                              "model_version": "dijkstra-undirected-v1", "data_version": "net-001@1.0.0"}
+                              "model_version": "oem-fasterseg-8b301688", "data_version": "oem-8-class-v1"}
     assert len(health.headers["X-Trace-ID"]) == 32
     assert version.headers["X-Trace-ID"] != health.headers["X-Trace-ID"]
 

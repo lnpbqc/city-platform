@@ -216,10 +216,12 @@ export function useLayerCatalog(
             || layer.asset_id !== mapped.asset_id || layer.asset_version !== mapped.asset_version || contentChanged
           const calibratedUpdate = sourceChanged && mapped.tiles_calibrated && !!mapped.asset_id
             && mapped.asset_id === layer.asset_id
+          const thematicUpdate = !!mapped.group_id && mapped.group_id === layer.group_id
+            && mapped.asset_id === layer.asset_id
           if (sourceChanged) {
             getController()?.remove(layer)
             // Campus changes rebind the shared default state; custom source edits require an explicit join.
-            if (!mapped.builtin && !calibratedUpdate && !(hasPois(mapped) && record.map_attached)) {
+            if (!mapped.builtin && !calibratedUpdate && !thematicUpdate && !(hasPois(mapped) && record.map_attached)) {
               layer.visible = record.map_visible ?? layer.visible
               layer.opacity = record.map_opacity ?? layer.opacity
               persistState(layer, stateFor(layer, false))

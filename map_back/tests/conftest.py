@@ -12,6 +12,7 @@ import app  # Load local configuration before replacing it with test settings.
 _storage = tempfile.TemporaryDirectory(prefix="city-map-tests-")
 os.environ["MAP_STORAGE_DIR"] = _storage.name
 os.environ.pop("MAP_DATABASE_URL", None)
+os.environ['OEM_SERVICE_URL'] = ''
 os.environ.update({
     'MAP_UPLOAD_GEOJSON_MAX_MIB': '1024',
     'MAP_UPLOAD_ZIP_MAX_MIB': '10240',
@@ -22,6 +23,7 @@ os.environ.update({
 from app.database import FILES_DIR, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Asset, Bookmark, BuiltinLayerState, Layer, Run, Scene  # noqa: E402
+from app.models import OemTask, OemBatch, OemPublication, ThematicGroup, OemOperation
 from fastapi.testclient import TestClient  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +45,12 @@ def client():
         shutil.rmtree(runs_dir)
     with TestClient(app) as test_client:
         with SessionLocal() as session:
+            session.query(OemOperation).delete()
+            session.query(OemPublication).delete()
+            session.query(OemBatch).delete()
+            session.query(Layer).filter(Layer.group_id.is_not(None)).delete()
+            session.query(ThematicGroup).delete()
+            session.query(OemTask).delete()
             session.query(Run).delete()
             session.query(Scene).delete()
             session.query(BuiltinLayerState).delete()
@@ -50,6 +58,12 @@ def client():
             session.commit()
         yield test_client
     with SessionLocal() as session:
+        session.query(OemOperation).delete()
+        session.query(OemPublication).delete()
+        session.query(OemBatch).delete()
+        session.query(Layer).filter(Layer.group_id.is_not(None)).delete()
+        session.query(ThematicGroup).delete()
+        session.query(OemTask).delete()
         session.query(Run).delete()
         session.query(Scene).delete()
         session.query(Bookmark).delete()

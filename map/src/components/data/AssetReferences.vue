@@ -13,6 +13,7 @@ const emit = defineEmits<{ scene: [id: string] }>()
       <span>ID：{{ record.id }}</span>
       <span v-if="referenceVersion(record)">{{ referenceVersion(record) }}</span>
       <p>{{ referenceGuidance(record) }}</p>
+      <a v-if="record.type === 'oem_batch'" :href="`#/simulation/oem/${record.task_id}/compare/${record.id}`">查看识别批次</a>
       <button v-if="sceneLinks && record.type === 'scene'" class="text-button" @click="emit('scene', record.id)">管理此场景</button>
     </li>
   </ul>

@@ -25,6 +25,11 @@ class Asset(Base):
     source: Mapped[str] = mapped_column(String(500), default="", server_default="")
     coordinate_description: Mapped[str] = mapped_column(String(1000), default="", server_default="")
     registration_key: Mapped[str | None] = mapped_column(String(2048), index=True, unique=True)
+    origin: Mapped[str] = mapped_column(String(16), default='ordinary', server_default='ordinary')
+    oem_task_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    oem_task_name: Mapped[str | None] = mapped_column(String(120))
+    oem_batch_id: Mapped[str | None] = mapped_column(String(36))
+    oem_role: Mapped[str | None] = mapped_column(String(24))
 
 
 class AssetVersion(Base):

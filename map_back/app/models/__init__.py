@@ -10,3 +10,4 @@ from .scenes import Scene as Scene, SceneAssetReference as SceneAssetReference
 from .runs import Run as Run, RunAssetReference as RunAssetReference
 from .geojson import GeoJSONSnapshot as GeoJSONSnapshot, GeoJSONMember as GeoJSONMember
 from .render import RenderJob as RenderJob
+from .oem import OemTask as OemTask, OemBatch as OemBatch, ThematicGroup as ThematicGroup, OemPublication as OemPublication, OemOperation as OemOperation

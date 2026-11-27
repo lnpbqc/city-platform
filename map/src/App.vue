@@ -17,7 +17,7 @@ import WorkspaceBookmarks from './components/common/WorkspaceBookmarks.vue'
 import RequestDiagnostics from './components/common/RequestDiagnostics.vue'
 import { useConnection } from './composables/useConnection'
 import { getScene, saveScene } from './api/api'
-import type { SceneRecord } from './simulation/simulationTypes'
+import type { SceneRecord } from './workspace/sceneTypes'
 import { mapViewURL, readWorkspaceAddress, workspaceError, workspaceParams, workspaceURL, type WorkspaceAddress, type WorkspaceCapture, type WorkspaceState } from './router/workspaceState'
 import { useLayerCatalog } from './composables/useLayerCatalog'
 import { readWorkspacePage, type WorkspacePage } from './router/workspaceRoute'
@@ -29,7 +29,7 @@ import { defaultCampus, type CampusKey } from './map/campuses'
 const MapWorkspace = defineAsyncComponent(
   () => import('./views/MapWorkspace.vue'),
 )
-const SimulationWorkspace = defineAsyncComponent(() => import('./views/SimulationWorkspace.vue'))
+const OemWorkspace = defineAsyncComponent(() => import('./views/OemWorkspace.vue'))
 const page = ref(readWorkspacePage(window.location.hash))
 const mapVisited = ref(page.value === 'map')
 const simulationVisited = ref(page.value === 'simulation')
@@ -40,9 +40,15 @@ interface WorkspaceView {
   canCapture?: () => boolean
   cancelRestore: () => void
 }
-const mapView = ref<WorkspaceView & { home: () => void; clearScene: () => void; captureView: () => MapView; blockedTilesAsset?: string }>()
-const simulationView = ref<WorkspaceView>()
+const mapView = ref<WorkspaceView & { home: () => void; clearScene: () => void; captureView: () => MapView; blockedTilesAsset?: string; showTaskLayers: (id: string) => void }>()
+const dataView = ref<InstanceType<typeof DataManagerView>>()
+const pendingTaskView = ref('')
 const readyRevision = ref(0)
+watch([mapView, readyRevision, pendingTaskView], () => {
+  if (pendingTaskView.value && mapView.value?.isReady()) {
+    mapView.value.showTaskLayers(pendingTaskView.value); pendingTaskView.value = ''
+  }
+})
 const recovery = ref(0)
 const statsRevision = ref(0)
 const mapSceneActive = ref(false)
@@ -122,6 +128,8 @@ function navigate(value: WorkspacePage) {
   synchronizePage()
   if (value === 'map' && mapSceneActive.value) void leaveMapScene()
 }
+function viewTaskLayers(id: string) { pendingTaskView.value = id; navigate('map') }
+async function manageTaskLayers(id: string) { navigate('data'); await nextTick(); dataView.value?.showTaskLayers(id) }
 function addressChanged() {
   cancelAddressRestore()
   try {
@@ -136,7 +144,7 @@ function addressChanged() {
 }
 window.addEventListener('hashchange', addressChanged)
 window.addEventListener('popstate', addressChanged)
-if (!['#/map', '#/data', '#/simulation'].includes(window.location.hash))
+if (!['#/map', '#/data'].includes(window.location.hash) && !window.location.hash.startsWith('#/simulation'))
   window.history.replaceState(null, '', '#/map')
 
 function addDialog(record?: LayerRecord) {
@@ -206,10 +214,9 @@ function cancelAddressRestore() {
   ++restoreVersion
   restoreAbort?.abort()
   mapView.value?.cancelRestore()
-  simulationView.value?.cancelRestore()
   restoring.value = false
 }
-function activeView() { return page.value === 'map' ? mapView.value : page.value === 'simulation' ? simulationView.value : undefined }
+function activeView() { return page.value === 'map' ? mapView.value : undefined }
 const canCapture = computed(() => {
   void readyRevision.value
   const view = activeView()
@@ -217,7 +224,7 @@ const canCapture = computed(() => {
 })
 function waitForWorkspace(signal: AbortSignal): Promise<WorkspaceView> {
   return new Promise((resolve, reject) => {
-    const stop = watch([page, backend, mapView, simulationView, readyRevision], check)
+    const stop = watch([page, backend, mapView, readyRevision], check)
     const timeout = setTimeout(() => finish(undefined, workspaceError('工作区尚未就绪，请恢复服务后重新打开链接')), 20000)
     const aborted = () => finish(undefined, new DOMException('恢复已取消', 'AbortError'))
     function finish(view?: WorkspaceView, cause?: unknown) {
@@ -240,6 +247,7 @@ async function restoreAddress(address: WorkspaceAddress) {
   if (address.page === 'map') mapVisited.value = true
   else simulationVisited.value = true
   try {
+    if (address.page === 'simulation') throw workspaceError('原路网仿真已移除，请从仿真推演入口打开遥感解译专题')
     const scene = address.scene_id ? await getScene(address.scene_id, signal, address.scene_version) : null
     if (scene && address.run_id && scene.run_id !== address.run_id) throw workspaceError('链接的运行 ID 与场景保存的运行不一致')
     if (signal.aborted || version !== restoreVersion) return
@@ -293,7 +301,7 @@ async function copyWorkspaceLink() {
   return workspaceURL(await createSnapshot())
 }
 function openManagedScene(scene: SceneRecord) {
-  void openBookmark({ page: scene.network || scene.run_id ? 'simulation' : 'map', scene_id: scene.id,
+  void openBookmark({ page: 'map', scene_id: scene.id,
     scene_version: scene.version, run_id: scene.run_id, camera: scene.camera, time: scene.current_time,
     resolution: 'hour' })
 }
@@ -352,6 +360,7 @@ addressChanged()
       @poi-saved="onPoiSaved"
     />
     <DataManagerView
+      ref="dataView"
       @open-scene="openManagedScene"
       :blocked-tiles-asset="mapView?.blockedTilesAsset"
       v-show="page === 'data'"
@@ -369,8 +378,8 @@ addressChanged()
       @delete-record="removeRecord"
       @refresh="refreshCatalog"
     />
-    <SimulationWorkspace v-if="simulationVisited" v-show="page === 'simulation'" ref="simulationView"
-      :active="page === 'simulation'" :layers="layers" :backend="backend" :recovery="recovery" @ready="readyRevision++" @run-changed="statsRevision++" />
+    <OemWorkspace v-if="simulationVisited" v-show="page === 'simulation'"
+      :active="page === 'simulation'" :backend="backend" @published="statsRevision++; refreshCatalog()" @view-task="viewTaskLayers" @manage-task="manageTaskLayers" />
     <WorkspaceHeader
       :page="page"
       :count="registeredCount"

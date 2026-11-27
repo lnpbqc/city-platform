@@ -2,7 +2,7 @@ import { v4 as randomUUID } from 'uuid'
 import type { AssetDetail, AssetRecord, AssetQuery, AssetRegisterInput, AssetVersionRecord, Page, StatsOverview, UploadLimits, LayerInput, LayerRecord, LayerCatalogRecord, LayerMapState, Bookmark, BookmarkInput, ObjectRecord, ObjectQuery, GeometryDocument } from '../layers/types'
 import type { CampusKey } from '../map/campuses'
 import type { DisplayRegion, DisplayRegionView } from '../map/displayRegions'
-import type { SceneInput, SceneRecord, NetworkRecord, RunInput, RunRecord, RunSnapshot, RunResult, RunQuery } from '../simulation/simulationTypes'
+import type { SceneInput, SceneRecord } from '../workspace/sceneTypes'
 import type { TemporalContext, TimeLayerQuery, TimeSeriesQuery, TimeSeriesRecord } from '../temporal/temporalTypes'
 import { publishApiEvent } from './apiEvents.ts'
 import type { MapLayerReference, MapViewportResult, NearbyPoi, NearbyPointKind, ObjectSummary, TilesGroundAnchor } from '../layers/types'
@@ -57,7 +57,7 @@ const networkError = () => {
   return error
 }
 
-async function request<T>(url: string, options?: RequestInit, format: 'json' | 'blob' = 'json'): Promise<T> {
+export async function request<T>(url: string, options?: RequestInit, format: 'json' | 'blob' = 'json'): Promise<T> {
   let response: Response
   try {
     response = await fetch(url, options)
@@ -245,28 +245,6 @@ export const saveScene = (body: SceneInput, id?: string, version?: number, signa
   })
 export const deleteScene = (id: string, version: number, signal?: AbortSignal) =>
   request<void>(`/api/scenes/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { 'If-Match': `"${version}"` }, signal })
-export const getNetworks = (query: { page?: number; page_size?: number } = {}, signal?: AbortSignal) =>
-  request<Page<NetworkRecord>>(`/api/networks?page=${encodeURIComponent(query.page ?? 1)}&page_size=${encodeURIComponent(query.page_size ?? 20)}`, { signal })
-export const getNetwork = (id: string, version?: string, signal?: AbortSignal) =>
-  request<NetworkRecord>(`/api/networks/${encodeURIComponent(id)}${version === undefined ? '' : `?version=${encodeURIComponent(version)}`}`, { signal })
-export const submitRun = (body: RunInput, key: string, signal?: AbortSignal) =>
-  request<RunRecord>('/api/runs', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(body), signal })
-export const getRun = (id: string, signal?: AbortSignal) => request<RunRecord>(`/api/runs/${encodeURIComponent(id)}`, { signal })
-export const deleteRun = (id: string, signal?: AbortSignal) => request<void>(`/api/runs/${encodeURIComponent(id)}`, { method: 'DELETE', signal })
-export const getRunInput = (id: string, signal?: AbortSignal) => request<RunSnapshot>(`/api/runs/${encodeURIComponent(id)}/input`, { signal })
-export const getRunResult = (id: string, signal?: AbortSignal) => request<RunResult>(`/api/runs/${encodeURIComponent(id)}/result`, { signal })
-export const cancelRun = (id: string, signal?: AbortSignal) => request<RunRecord>(`/api/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST', signal })
-export const getRuns = (query: RunQuery = {}, signal?: AbortSignal) => {
-  const params = new URLSearchParams()
-  for (const [key, value] of Object.entries({ ...query, page: query.page ?? 1, page_size: query.page_size ?? 20 })) {
-    if (value !== undefined && value !== '') params.set(key, String(value))
-  }
-  return request<Page<RunRecord>>(`/api/runs?${params}`, { signal })
-}
-export const rerunRun = (id: string, key: string, signal?: AbortSignal) =>
-  request<RunRecord>(`/api/runs/${encodeURIComponent(id)}/rerun`, { method: 'POST', headers: { 'Idempotency-Key': key }, signal })
-export const downloadRun = (id: string, format: 'json' | 'geojson', signal?: AbortSignal) =>
-  request<Blob>(`/api/runs/${encodeURIComponent(id)}/download?format=${encodeURIComponent(format)}`, { signal }, 'blob')
 export const getLayerTimes = (id: string, query: TimeLayerQuery = {}, signal?: AbortSignal) => {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') params.set(key, value)

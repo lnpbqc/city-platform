@@ -8,8 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import Asset, AssetVersion, NetworkVersion, Scene, SceneAssetReference
-from app.services.networks import publish_network
+from app.models import Asset, AssetVersion, Scene, SceneAssetReference
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 from test_layers import GEO, TILESET, upload as upload_layer, zip_data
@@ -22,8 +21,8 @@ def upload(client):
 def draft():
     return {"name": "演示场景", "camera": {"longitude": 113.36, "latitude": 23.04, "height": 800,
              "heading": 0.2, "pitch": -0.9, "roll": 0.1, "scene_mode": "3d"},
-            "layers": [], "network": {"asset_id": "net-001", "version": "1.0.0"},
-            "origin": "S", "destination": "T", "blocked_edges": ["B-T"], "params": {"mode": "car"},
+            "layers": [], "network": None,
+            "origin": None, "destination": None, "blocked_edges": [], "params": {"mode": "car"},
             "seed": 14, "current_time": "2026-10-26T10:00:00+08:00", "run_id": None}
 
 
@@ -154,11 +153,11 @@ def test_scene_catalog_pagination_unknown_and_confirmed_delete(client):
 
 
 @pytest.mark.parametrize("change,code", [
-    ({"network": {"asset_id": "missing", "version": "1"}}, "NETWORK_NOT_FOUND"),
-    ({"network": {"asset_id": "net-001", "version": "missing"}}, "NETWORK_NOT_FOUND"),
-    ({"origin": "missing"}, "INVALID_NODE"), ({"destination": "missing"}, "INVALID_NODE"),
-    ({"blocked_edges": ["T-B"]}, "INVALID_EDGE"), ({"network": None}, "NETWORK_REQUIRED"),
-    ({"run_id": "missing"}, "RUN_NOT_FOUND"),
+    ({"network": {"asset_id": "missing", "version": "1"}}, "VALIDATION_ERROR"),
+    ({"network": {"asset_id": "net-001", "version": "missing"}}, "VALIDATION_ERROR"),
+    ({"origin": "missing"}, "VALIDATION_ERROR"), ({"destination": "missing"}, "VALIDATION_ERROR"),
+    ({"blocked_edges": ["T-B"]}, "VALIDATION_ERROR"),
+    ({"run_id": "missing"}, "VALIDATION_ERROR"),
     ({"layers": [{"layer_id": "missing", "asset": {"asset_id": "missing", "version": "1"},
                   "map_attached": True, "map_visible": True, "map_opacity": 1, "order": 0}]}, "ASSET_VERSION_NOT_FOUND"),
 ])
@@ -215,8 +214,7 @@ def test_scene_names_times_unknown_fields_and_normalized_blocked_edges(client):
         assert client.post("/api/scenes", json={**draft(), **change}).status_code == 422
     data = draft()
     data["blocked_edges"] = ["B-T", "A-B", "B-T"]
-    result = client.post("/api/scenes", json=data).json()
-    assert result["blocked_edges"] == ["A-B", "B-T"]
+    assert client.post("/api/scenes", json=data).status_code == 422
     empty = {**draft(), "network": None, "origin": None, "destination": None, "blocked_edges": []}
     assert client.post("/api/scenes", json=empty).status_code == 201
 
@@ -268,31 +266,3 @@ def test_update_response_is_its_own_committed_snapshot_when_a_new_writer_follows
     assert response.status_code == 200 and response.headers["etag"] == '"2"'
     assert response.json()["version"] == 2 and response.json()["name"] == "our update"
     assert client.get(f"/api/scenes/{scene['id']}").json()["version"] == 3
-
-
-def test_scene_keeps_pinned_asset_and_network_after_newer_versions_publish(client):
-    layer = upload(client).json()
-    data = draft()
-    data["layers"] = [layer_state(layer)]
-    scene = client.post("/api/scenes", json=data).json()
-    with SessionLocal() as session:
-        asset = session.get(Asset, layer["asset_id"])
-        original = session.get(AssetVersion, (asset.id, "1.0.0"))
-        session.add(AssetVersion(asset_id=asset.id, version="2.0.0", entry_url=original.entry_url,
-                                 byte_size=original.byte_size, file_count=original.file_count))
-        asset.current_version = "2.0.0"
-        updated = deepcopy(session.get(NetworkVersion, ("net-001", "1.0.0")).document)
-        updated["version"] = "2.0.0"
-        publish_network(session, updated)
-        session.commit()
-    try:
-        assert client.get("/api/networks/net-001").json()["version"] == "2.0.0"
-        assert client.get(f"/api/scenes/{scene['id']}").json() == scene
-        response = client.put(f"/api/scenes/{scene['id']}", json={**data, "name": "仍用旧版本"}, headers={"If-Match": '"1"'})
-        assert response.status_code == 200
-        assert response.json()["layers"][0]["asset"]["version"] == "1.0.0"
-        assert response.json()["network"]["version"] == "1.0.0"
-    finally:
-        with SessionLocal() as session:
-            session.delete(session.get(NetworkVersion, ("net-001", "2.0.0")))
-            session.commit()

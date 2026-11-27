@@ -34,17 +34,22 @@ export function sameTilesPlacement(left: TilesPlacement, right: TilesPlacement) 
 }
 
 export interface LayerRecord extends TilesPlacement {
+  origin?: 'ordinary' | 'simulation'
+  task_id?: string | null
   display_summary?: DisplaySummary | null
   id: string
   name: string
   category: string
+  group_id?: string | null
+  group_name?: string | null
+  class_id?: number | null
   type: LayerKind
   url: string
   source: string
   created_at?: string
   asset_id?: string | null
   asset_version?: string | null
-  asset_source_kind?: 'default' | 'upload' | 'external' | null
+  asset_source_kind?: 'default' | 'upload' | 'external' | 'generated' | null
   tiles_calibrated?: boolean
   tiles_calibration_allowed?: boolean
   tiles_revision?: number
@@ -76,13 +81,19 @@ export type BookmarkInput =
   | { name: string; kind: 'point'; longitude: number; latitude: number }
   | { name: string; kind: 'scene'; state: import('../router/workspaceState').WorkspaceState }
 export type AssetReference =
+  | { type: 'oem_batch' | 'oem_publication'; id: string; name: string; task_id: string }
   | { type?: 'layer'; id: string; name: string }
   | { type: 'scene' | 'run'; id: string; name: string; version: number; asset_version: string }
 export interface AssetRecord {
+  origin?: 'ordinary' | 'simulation'
+  oem_task_id?: string | null
+  oem_task_name?: string | null
+  oem_batch_id?: string | null
+  oem_role?: string | null
   render?: RenderDescriptor | null
   id: string
   original_name: string | null
-  type: LayerKind | 'network' | 'unknown'
+  type: LayerKind | 'network' | 'raster' | 'unknown'
   entry_url: string | null
   byte_size: number | null
   file_count: number | null
@@ -96,7 +107,7 @@ export interface AssetRecord {
   tiles_calibrated?: boolean
   revision?: number
   tiles_terrain_anchor?: TilesGroundAnchor | null
-  source_kind?: 'default' | 'upload' | 'external'
+  source_kind?: 'default' | 'upload' | 'external' | 'generated'
   protected?: boolean
   name?: string
   source?: string
@@ -155,7 +166,7 @@ export interface AssetVersionRecord {
   version: string
   name: string
   type: AssetRecord['type']
-  source_kind: 'default' | 'upload' | 'external'
+  source_kind: 'default' | 'upload' | 'external' | 'generated'
   protected: boolean
   source: string
   coordinate_description: string

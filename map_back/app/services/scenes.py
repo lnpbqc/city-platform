@@ -8,8 +8,7 @@ from app.cruds.scenes import delete_version, replace_references, scene_page, upd
 from app.services.builtin_assets import BUILTIN_LAYERS, CAMPUS_KEYS, builtin_asset_id
 from app.schemas.scenes import SceneInput, SceneOutput
 from app.errors import ApiProblem
-from app.models import Asset, AssetVersion, Run, Scene
-from app.services.networks import network_output, network_record
+from app.models import Asset, AssetVersion, Scene
 from app.cruds.transactions import reserve_writer
 
 def scene_record(session: Session, identity: str):
@@ -57,23 +56,6 @@ def scene_document(session: Session, body: SceneInput):
             placement = layer.model_copy(update={"tiles_align_to_terrain": layer.tiles_ground_anchor is not None})
             state.update(placement.model_dump(mode="json"))
         references.add((reference.asset_id, reference.version))
-    if body.network:
-        try:
-            network = network_output(network_record(session, body.network.asset_id, body.network.version))
-        except ApiProblem as error:
-            raise ApiProblem(422, error.code, error.message, error.detail) from error
-        nodes = {node.id for node in network.nodes}
-        missing_nodes = sorted({node for node in (body.origin, body.destination) if node is not None} - nodes)
-        if missing_nodes:
-            raise ApiProblem(422, "INVALID_NODE", "起终点不属于所选路网版本", {"node_ids": missing_nodes})
-        missing_edges = sorted(set(body.blocked_edges) - {edge.id for edge in network.edges})
-        if missing_edges:
-            raise ApiProblem(422, "INVALID_EDGE", "阻断边不属于所选路网版本", {"edge_ids": missing_edges})
-    elif body.blocked_edges:
-        raise ApiProblem(422, "NETWORK_REQUIRED", "保存阻断边前须选择路网版本")
-    if body.run_id is not None and session.get(Run, body.run_id) is None:
-        raise ApiProblem(422, "RUN_NOT_FOUND", "运行记录不存在")
-    document["blocked_edges"] = sorted(set(body.blocked_edges))
     return document, references
 
 
@@ -82,8 +64,8 @@ def create_scene(body: SceneInput, session: Session):
     document, references = scene_document(session, body)
     now = datetime.now(timezone.utc)
     record = Scene(id=str(uuid4()), version=1, document=document,
-                   network_id=body.network.asset_id if body.network else None,
-                   network_version=body.network.version if body.network else None, created_at=now, updated_at=now)
+                   network_id=None,
+                   network_version=None, created_at=now, updated_at=now)
     session.add(record)
     session.flush()
     replace_references(session, record.id, references)
@@ -109,8 +91,8 @@ def update_scene(identity: str, body: SceneInput, session: Session, expected: in
     record = scene_record(session, identity)
     check_version(record, expected)
     document, references = scene_document(session, body)
-    network_id = body.network.asset_id if body.network else None
-    network_version = body.network.version if body.network else None
+    network_id = None
+    network_version = None
     if update_version(session, identity, expected, document, network_id, network_version) != 1:
         raise ApiProblem(409, "SCENE_VERSION_CONFLICT", "场景已更新，请读取最新版本后再保存")
     replace_references(session, identity, references)

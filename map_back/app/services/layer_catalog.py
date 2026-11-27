@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.services.assets import check_published_entries, local_parts, lock_catalog, published_files
 from app.services.builtin_assets import BUILTIN_LAYERS, CAMPUS_KEYS, RETIRED_LAYER_IDS, builtin_asset_id, ensure_builtin_assets
 from app.errors import ApiProblem, logger
-from app.models import Asset, AssetVersion, BuiltinLayerState, Layer
+from app.models import Asset, AssetVersion, BuiltinLayerState, Layer, ThematicGroup
 from app.schemas.layers import LayerCatalogStateInput
 from app.services.object_index import index_asset, object_counts
 from app.schemas.layers import Campus
@@ -111,7 +111,10 @@ def catalog_rows(session: Session, campus: Campus):
         model = (session.get(AssetVersion, (layer.asset_id, layer.asset_version))
                  if layer.type == "3dtiles" and layer.asset_id and layer.asset_version else None)
         result.append({"id": layer.id, "name": layer.name,
-                       "category": layer.category,
+                       "origin": 'simulation' if layer.group_id else 'ordinary',
+                       "task_id": session.get(ThematicGroup, layer.group_id).task_id if layer.group_id else None,
+                       "category": layer.category, "group_id": layer.group_id, "class_id": layer.class_id,
+                       "group_name": session.get(ThematicGroup, layer.group_id).name if layer.group_id else None,
                        "type": layer.type, "asset": {"asset_id": layer.asset_id, "version": layer.asset_version} if layer.asset_id else None,
                        "url": layer.url, "builtin": False, "campus": None, "source": layer.source,
                        "static": True, "orderable": layer.orderable, "object_count": counts.get((layer.asset_id, layer.asset_version)), "unit": None, "legend": [],
@@ -128,6 +131,10 @@ def catalog_rows(session: Session, campus: Campus):
 
     temporal = catalog_timeseries(session)
     for row in result:
+        if row.get('class_id'):
+            from app.services.oem.assets import CLASSES
+            item = CLASSES[row['class_id'] - 1]
+            row['legend'] = [{'label': item['name'], 'color': item['color'], 'value': item['id']}]
         if row["asset"]:
             from app.services.object_index import ensure_display_summary
             row["display_summary"] = ensure_display_summary(session, row["asset"]["asset_id"], row["asset"]["version"])

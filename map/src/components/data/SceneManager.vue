@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Layers, LoaderCircle, RefreshCw, Search, Trash2 } from '@lucide/vue'
 import { deleteScene, getScenes } from '../../api/api'
-import type { SceneRecord } from '../../simulation/simulationTypes'
+import type { SceneRecord } from '../../workspace/sceneTypes'
 import ConfirmDialog from '../common/ConfirmDialog.vue'
 
 const props = defineProps<{ initialQuery: string; active: boolean; revision: number }>()
@@ -66,7 +66,6 @@ async function remove() {
 }
 function assetVersions(scene: SceneRecord) {
   const refs = scene.layers.flatMap(layer => layer.asset ? [`${layer.asset.asset_id}@${layer.asset.version}`] : [])
-  if (scene.network) refs.push(`${scene.network.asset_id}@${scene.network.version}`)
   return [...new Set(refs)]
 }
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Shanghai' })
@@ -87,7 +86,7 @@ onBeforeUnmount(() => { alive = false; request?.abort() })
     <div class="table-description"><span>{{ total }} 个场景</span><p>打开保存的画面，或删除不再使用的场景。</p></div>
     <div v-if="loading" class="empty-state" role="status"><LoaderCircle :size="24" class="spin" /><strong>正在读取场景</strong></div>
     <div v-else-if="error" class="empty-state" role="alert"><Layers :size="32" :stroke-width="1.3" /><strong>场景加载失败</strong><p>{{ error }}</p></div>
-    <div v-else-if="!scenes.length" class="empty-state"><Layers :size="32" :stroke-width="1.3" /><strong>{{ query ? '没有匹配的场景' : '还没有保存的场景' }}</strong><p>{{ query ? '调整名称或场景 ID 后再搜索。' : '收藏当前画面或保存仿真场景后，可在这里管理。' }}</p></div>
+    <div v-else-if="!scenes.length" class="empty-state"><Layers :size="32" :stroke-width="1.3" /><strong>{{ query ? '没有匹配的场景' : '还没有保存的场景' }}</strong><p>{{ query ? '调整名称或场景 ID 后再搜索。' : '收藏当前地图画面后，可在这里管理。' }}</p></div>
     <ul v-else class="scenes">
       <li v-for="scene in scenes" :key="scene.id">
         <div class="scene-summary">
@@ -104,7 +103,7 @@ onBeforeUnmount(() => { alive = false; request?.abort() })
     </nav>
     <ConfirmDialog v-if="pending" title="删除场景？" confirm-label="删除场景" :busy="deleting" :error="deleteError"
       @close="pending = null" @confirm="remove">
-      <p>将删除「{{ pending.name }}」v{{ pending.version }}。对应复现链接会失效，历史运行仍可查看。</p>
+      <p>将删除「{{ pending.name }}」v{{ pending.version }}。对应复现链接会失效，源数据资产保留。</p>
     </ConfirmDialog>
   </section>
 </template>

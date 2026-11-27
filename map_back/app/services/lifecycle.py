@@ -6,11 +6,11 @@ from starlette.concurrency import run_in_threadpool
 
 from app.database import SessionLocal
 from app.errors import logger
-from app.services.run_worker import run_queue
 from app.services.rendering import render_queue, recover_retention
 from app.services.layer_catalog import initialize_catalog
 from app.services.timeseries import ensure_timeseries
-from app.services.networks import ensure_networks
+from app.services.oem.worker import oem_queue
+from app.services.oem.management import management_queue
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
@@ -20,14 +20,14 @@ async def lifespan(application: FastAPI):
     with SessionLocal() as session:
         await run_in_threadpool(initialize_catalog, session)
         await run_in_threadpool(ensure_timeseries, session)
-        await run_in_threadpool(ensure_networks, session)
         session.commit()
     started = perf_counter()
-    await run_in_threadpool(run_queue.acquire)
-    logger.info("startup stage=run_recovery duration_ms=%.2f", (perf_counter() - started) * 1000)
     await run_in_threadpool(render_queue.acquire)
+    oem_queue.start()
+    management_queue.start()
     try:
         yield
     finally:
+        await run_in_threadpool(management_queue.close)
+        await run_in_threadpool(oem_queue.close)
         await run_in_threadpool(render_queue.release)
-        await run_in_threadpool(run_queue.release)

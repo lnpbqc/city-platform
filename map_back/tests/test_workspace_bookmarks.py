@@ -9,7 +9,6 @@ from sqlalchemy import func, select
 from app.services import bookmarks, scenes
 from app.database import FILES_DIR, SessionLocal
 from app.models import Bookmark
-from test_runs import paused_queue, queued_client, setup_run
 from test_scenes import draft, layer_state, upload
 
 
@@ -59,9 +58,9 @@ def test_full_workspace_state_is_utc_json_and_rename_does_not_change_the_snapsho
     assert client.get(f"/api/scenes/{scene['id']}").json() == scene
 
 
-def test_simulation_workspace_accepts_null_times_and_default_hour_resolution(client):
+def test_map_workspace_accepts_null_times_and_default_hour_resolution(client):
     scene = client.post("/api/scenes", json=draft()).json()
-    state = workspace(scene, page="simulation", comparison=None, time=None)
+    state = workspace(scene, page="map", comparison=None, time=None)
     state.pop("resolution")
     response = save_bookmark(client, state)
     assert response.status_code == 201, response.text
@@ -99,7 +98,7 @@ def test_workspace_state_validates_time_camera_versions_and_unknown_fields(clien
 @pytest.mark.parametrize("changes,status,code", [
     ({"scene_id": "missing"}, 404, "SCENE_NOT_FOUND"),
     ({"scene_version": 2}, 409, "SCENE_VERSION_CONFLICT"),
-    ({"run_id": "missing"}, 422, "RUN_NOT_FOUND"),
+    ({"run_id": "missing"}, 422, "VALIDATION_ERROR"),
 ])
 def test_reference_failures_never_create_bookmarks_and_include_trace(client, changes, status, code):
     scene = client.post("/api/scenes", json=draft()).json()
@@ -112,22 +111,6 @@ def test_reference_failures_never_create_bookmarks_and_include_trace(client, cha
         assert session.scalar(select(func.count()).select_from(Bookmark)) == 0
 
 
-def test_historical_run_may_reference_a_captured_scene_but_its_state_run_must_match(queued_client):
-    client = queued_client
-    request = setup_run(client)
-    run = client.post("/api/runs", json=request).json()
-    original = client.get(f"/api/scenes/{request['scene_id']}").json()
-    response = save_bookmark(client, workspace(original, run_id=run["run_id"]))
-    assert response.status_code == 422 and response.json()["code"] == "SCENE_RUN_MISMATCH"
-    captured = client.post("/api/scenes", json={**draft(), "run_id": run["run_id"]}).json()
-    assert captured["id"] != run["scene_id"]
-    mismatch = save_bookmark(client, workspace(captured, run_id=None))
-    assert mismatch.status_code == 422 and mismatch.json()["code"] == "SCENE_RUN_MISMATCH"
-    response = save_bookmark(client, workspace(captured, page="simulation", comparison=None))
-    assert response.status_code == 201, response.text
-    assert client.delete(f"/api/bookmarks/{response.json()['id']}").status_code == 204
-    assert client.get(f"/api/scenes/{captured['id']}").json() == captured
-    assert client.get(f"/api/runs/{run['run_id']}").json() == run
 
 
 def test_scene_version_reads_reject_stale_urls_and_bookmarks_block_deletion(client):
@@ -170,8 +153,7 @@ def test_deleting_bookmark_keeps_its_scene_asset_references_and_all_files(client
 
 
 @pytest.mark.parametrize("first_writer", ["bookmark", "scene"])
-def test_bookmark_validation_and_scene_update_compete_in_one_real_write_transaction(queued_client, monkeypatch, first_writer):
-    client = queued_client
+def test_bookmark_validation_and_scene_update_compete_in_one_real_write_transaction(client, monkeypatch, first_writer):
     scene = client.post("/api/scenes", json=draft()).json()
     holding, competing, release = Event(), Event(), Event()
     original_bookmark, original_scene = bookmarks.reserve_writer, scenes.reserve_writer

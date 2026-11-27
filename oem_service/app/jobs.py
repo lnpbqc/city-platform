@@ -1,0 +1,149 @@
+import hashlib
+import json
+import shutil
+import threading
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import rasterio
+
+from .inference import sliding_predict
+
+MODEL_VERSION = 'oem-fasterseg-8b301688'
+
+
+class Jobs:
+    def __init__(self, root, predictor):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.predictor = predictor
+        self.lock = threading.RLock()
+        self.wake = threading.Event()
+        self.closed = threading.Event()
+        self.records = {}
+        self.active_id = None
+        for path in self.root.glob('*/job.json'):
+            record = json.loads(path.read_text(encoding='utf-8'))
+            if record.get('purge_requested'):
+                shutil.rmtree(path.parent)
+                continue
+            self.records[record['id']] = record
+            if record['status'] == 'running':
+                self.update(record['id'], status='failed', error='服务重启，推理已中断，请重试')
+        self.thread = threading.Thread(target=self.loop, daemon=True, name='oem-inference')
+        self.thread.start()
+
+    def update(self, identity, **changes):
+        with self.lock:
+            record = self.records[identity]
+            record.update(changes)
+            path = self.root / identity / 'job.json'
+            temporary = path.with_suffix('.tmp')
+            temporary.write_text(json.dumps(record, ensure_ascii=False), encoding='utf-8')
+            temporary.replace(path)
+            return dict(record)
+
+    def get(self, identity):
+        with self.lock:
+            return dict(self.records[identity])
+
+    def add(self, data, key):
+        digest = hashlib.sha256(data).hexdigest()
+        with self.lock:
+            existing = next((item for item in self.records.values() if key and item['key'] == key), None)
+            if existing:
+                if existing['input_sha256'] != digest:
+                    raise ValueError('幂等键已用于不同影像')
+                return dict(existing)
+            identity = str(uuid.uuid4())
+            directory = self.root / identity
+            directory.mkdir()
+            (directory / 'input.tif').write_bytes(data)
+            self.records[identity] = {'id': identity, 'key': key, 'input_sha256': digest,
+                'status': 'queued', 'stage': '等待推理', 'progress': 0, 'error': '',
+                'model_version': MODEL_VERSION, 'created_at': datetime.now(timezone.utc).isoformat()}
+            record = self.update(identity)
+        self.wake.set()
+        return record
+
+    def cancel(self, identity):
+        with self.lock:
+            if self.records[identity]['status'] in ('queued', 'running'):
+                return self.update(identity, status='cancelled', stage='已取消')
+            return self.get(identity)
+
+    def purge(self, identity):
+        with self.lock:
+            if identity == self.active_id:
+                self.update(identity, status='cancelled', stage='停止后清理数据', purge_requested=True)
+                return {'id': identity, 'purged': False, 'purge_pending': True}
+            self._purge(identity)
+            return {'id': identity, 'purged': True}
+
+    def _purge(self, identity):
+        directory = (self.root / identity).resolve()
+        if directory.parent != self.root.resolve():
+            raise ValueError('任务路径无效')
+        if directory.exists():
+            shutil.rmtree(directory)
+        self.records.pop(identity, None)
+
+    def loop(self):
+        while not self.closed.is_set():
+            with self.lock:
+                record = next((dict(item) for item in self.records.values() if item['status'] == 'queued'), None)
+                if record and self.predictor is not None:
+                    self.update(record['id'], status='running', stage='分块识别')
+                    self.active_id = record['id']
+                else:
+                    record = None
+                    self.wake.clear()
+            if record is None:
+                self.wake.wait(1)
+                continue
+            identity = record['id']
+            directory = self.root / identity
+            cancelled = lambda: self.closed.is_set() or self.get(identity)['status'] == 'cancelled'
+            try:
+                with rasterio.open(directory / 'input.tif') as source:
+                    rgb = source.read([1, 2, 3]).transpose(1, 2, 0)
+                    valid = source.dataset_mask() > 0
+                    profile = source.profile.copy()
+                    result = sliding_predict(rgb, valid, self.predictor.logits, cancelled=cancelled,
+                        progress=lambda done, total: self.update(identity, progress=done / total))
+                if cancelled():
+                    raise InterruptedError()
+                profile.update(count=1, dtype='uint8', nodata=0, compress='deflate')
+                profile.pop('photometric', None)
+                with rasterio.open(directory / 'classes.tif', 'w', **profile) as target:
+                    target.write(result, 1)
+                manifest = {'model_version': MODEL_VERSION, 'class_ids': list(range(1, 9)), 'nodata': 0,
+                    'shape': list(result.shape), 'crs': str(profile['crs']), 'transform': list(profile['transform'])}
+                (directory / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+                with zipfile.ZipFile(directory / 'artifacts.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+                    for name in ('classes.tif', 'manifest.json'):
+                        archive.write(directory / name, name)
+                with self.lock:
+                    if not cancelled():
+                        self.update(identity, status='succeeded', stage='识别完成', progress=1)
+            except InterruptedError:
+                self.update(identity, status='cancelled' if not self.closed.is_set() else 'failed',
+                            stage='已中止', error='识别中断' if self.closed.is_set() else '')
+            except Exception as error:
+                self.update(identity, status='failed', stage='识别失败', error=str(error))
+            finally:
+                with self.lock:
+                    self.active_id = None
+                    if self.records.get(identity, {}).get('purge_requested'):
+                        try:
+                            self._purge(identity)
+                        except OSError as error:
+                            self.update(identity, status='failed', stage='数据清理失败，可重试', error=str(error))
+
+    def close(self):
+        self.closed.set()
+        self.wake.set()
+        self.thread.join(timeout=10)

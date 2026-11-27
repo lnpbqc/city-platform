@@ -12,7 +12,7 @@ class AssetVersionRef(BaseModel):
 
 class AssetRegisterInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    type: Literal["geojson", "3dtiles", "network"]
+    type: Literal["geojson", "3dtiles"]
     location: str = Field(min_length=1, max_length=2048)
     source: str = Field(default="", max_length=500)
     coordinate_description: str = Field(default="", max_length=1000)
@@ -43,8 +43,8 @@ class AssetVersionOutput(AssetVersionRef):
     display_summary: dict[str, int] | None = None
     render: dict | None = None
     name: str
-    type: Literal["geojson", "3dtiles", "network", "unknown"]
-    source_kind: Literal["default", "upload", "external"]
+    type: Literal["geojson", "3dtiles", "network", "raster", "unknown"]
+    source_kind: Literal["default", "upload", "external", "generated"]
     protected: bool
     source: str
     coordinate_description: str
@@ -84,12 +84,22 @@ class RunAssetReferenceInfo(SceneAssetReferenceInfo):
     type: Literal["run"]
 
 
+class OemAssetReferenceInfo(AssetReference):
+    type: Literal['oem_batch', 'oem_publication']
+    task_id: str
+
+
 class AssetOutput(BaseModel):
+    origin: Literal['ordinary', 'simulation'] = 'ordinary'
+    oem_task_id: str | None = None
+    oem_task_name: str | None = None
+    oem_batch_id: str | None = None
+    oem_role: str | None = None
     display_summary: dict[str, int] | None = None
     render: dict | None = None
     id: str
     original_name: str | None
-    type: Literal["geojson", "3dtiles", "network", "unknown"]
+    type: Literal["geojson", "3dtiles", "network", "raster", "unknown"]
     entry_url: str | None
     byte_size: int | None
     file_count: int | None
@@ -97,10 +107,10 @@ class AssetOutput(BaseModel):
     discovered_at: datetime
     status: Literal["active", "deleting", "delete_error", "missing", "unsafe"]
     error: str
-    references: list[RunAssetReferenceInfo | SceneAssetReferenceInfo | AssetReference]
+    references: list[OemAssetReferenceInfo | RunAssetReferenceInfo | SceneAssetReferenceInfo | AssetReference]
     reference_count: int
     current_version: str
-    source_kind: Literal["default", "upload", "external"]
+    source_kind: Literal["default", "upload", "external", "generated"]
     protected: bool
     name: str
     source: str

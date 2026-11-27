@@ -167,7 +167,14 @@ export function createBasemapSwitcher(
       return false
     }
   }
-  return { setBasemap, destroy() {
+  return { setBasemap, getImagerySource() {
+    if (activeKind !== 'imagery') throw new Error('请先切换到卫星影像底图')
+    const provider = cached.get('imagery')?.layer.imageryProvider
+    if (!provider) throw new Error('卫星影像尚未就绪')
+    if (!token && !(tianditu && key)) throw new Error('当前为内置低分辨率地球图，请配置可用的卫星影像源')
+    return { provider, id: tianditu ? '天地图卫星影像' : 'Cesium 世界影像',
+      crs: provider.tilingScheme instanceof WebMercatorTilingScheme ? 'EPSG:3857' as const : 'EPSG:4326' as const }
+  }, destroy() {
     disposed = true
     revision++
     clearTimeout(wakeTimer)

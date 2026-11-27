@@ -1,0 +1,142 @@
+import time
+import httpx
+
+from test_oem import prepare, success
+
+
+def wait_operation(client, response):
+    assert response.status_code == 202, response.text
+    identity = response.json()['id']
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        record = client.get(f'/api/oem/operations/{identity}').json()
+        if record['status'] in ('succeeded', 'failed'):
+            return record
+        time.sleep(.02)
+    raise AssertionError('management operation did not finish')
+
+
+def delete(client, kind, identity, key):
+    preview = client.get(f'/api/oem/{kind}/{identity}/deletion-preview')
+    assert preview.status_code == 200, preview.text
+    return client.request('DELETE', f'/api/oem/{kind}/{identity}',
+        json={'preview_token': preview.json()['preview_token']}, headers={'Idempotency-Key': key})
+
+
+def test_withdraw_batch_restores_overlapped_results_and_last_batch_clears_layers(client):
+    task, first = prepare(client)
+    success(first, 6)
+    group = client.post(f"/api/oem/batches/{first['id']}/publish", json={'expected_version': 0}).json()
+    _, second = prepare(client, task=task, west=113.3005)
+    success(second, 8)
+    updated = client.post(f"/api/oem/batches/{second['id']}/publish", json={'expected_version': 1}).json()
+    assert updated['stats'][7]['area_m2'] > 0
+    operation = wait_operation(client, delete(client, 'batches', second['id'], 'withdraw-second'))
+    assert operation['status'] == 'succeeded', operation
+    rebuilt = client.get(f"/api/oem/groups/{group['id']}").json()
+    assert rebuilt['version'] == 3
+    assert rebuilt['batches'] == [first['id']]
+    assert rebuilt['stats'][7]['area_m2'] == 0
+    assert abs(rebuilt['stats'][5]['area_m2'] - group['stats'][5]['area_m2']) < .01
+    assert {layer['id'] for layer in rebuilt['layers']} == {layer['id'] for layer in group['layers']}
+    assert client.get(f"/api/oem/batches/{second['id']}").status_code == 404
+    assert len(client.get(f"/api/oem/tasks/{task['id']}/batches").json()) == 1
+    assert wait_operation(client, delete(client, 'batches', first['id'], 'withdraw-last'))['status'] == 'succeeded'
+    assert client.get(f"/api/oem/tasks/{task['id']}").status_code == 200
+    assert client.get(f"/api/oem/groups/{group['id']}").json()['layers'] == []
+    assert not [row for row in client.get('/api/layers/catalog').json() if row.get('group_id') == group['id']]
+
+
+def test_delete_task_cleans_unreferenced_files_but_keeps_scene_assets(client):
+    task, batch = prepare(client)
+    success(batch)
+    group = client.post(f"/api/oem/batches/{batch['id']}/publish", json={'expected_version': 0}).json()
+    layer = group['layers'][5]
+    scene = client.post('/api/scenes', json={'name': '保留水体', 'camera': {
+        'longitude': 113.3, 'latitude': 23, 'height': 1000, 'heading': 0, 'pitch': -1.57, 'roll': 0, 'scene_mode': '3d'},
+        'layers': [{'layer_id': layer['id'], 'asset': {'asset_id': layer['asset_id'], 'version': layer['asset_version']},
+                    'map_attached': True, 'map_visible': True, 'map_opacity': .65, 'order': 1}]})
+    assert scene.status_code == 201, scene.text
+    preview = client.get(f"/api/oem/tasks/{task['id']}/deletion-preview").json()
+    assert preview['batch_count'] == 1 and preview['layer_count'] == 8
+    assert any(row['id'] == layer['asset_id'] for row in preview['retained_assets'])
+    operation = wait_operation(client, delete(client, 'tasks', task['id'], 'delete-task'))
+    assert operation['status'] == 'succeeded', operation
+    assert client.get(f"/api/oem/tasks/{task['id']}").status_code == 404
+    assert client.get(f"/api/oem/groups/{group['id']}").status_code == 404
+    assert client.get(f"/api/assets/{batch['input_asset_id']}").status_code == 404
+    assert client.get(layer['url']).status_code == 200
+    assert client.get(f"/api/scenes/{scene.json()['id']}").status_code == 200
+    params = {'kind': 'assets', 'task_id': task['id']}
+    root = client.get('/api/management/tree', params=params).json()['items']
+    parent = next(row for row in root if row['name'] == '仿真推演')
+    for _ in range(4):
+        records = client.get('/api/management/tree', params={**params, 'parent': parent['id']}).json()['items']
+        parent = records[0]
+        if parent['node_type'] == 'asset':
+            break
+    assert parent['node_type'] == 'asset' and parent['historical']
+
+
+def test_failed_withdrawal_preserves_version_and_can_retry(client, monkeypatch):
+    from app.services.oem import management
+    task, batch = prepare(client)
+    success(batch)
+    group = client.post(f"/api/oem/batches/{batch['id']}/publish", json={'expected_version': 0}).json()
+    write = management.write_publication
+    def fail(*args, **kwargs):
+        raise RuntimeError('test rebuild failure')
+    monkeypatch.setattr(management, 'write_publication', fail)
+    failed = wait_operation(client, delete(client, 'batches', batch['id'], 'failed-withdraw'))
+    assert failed['status'] == 'failed'
+    assert client.get(f"/api/oem/groups/{group['id']}").json()['version'] == 1
+    assert client.get(f"/api/oem/batches/{batch['id']}").status_code == 200
+    monkeypatch.setattr(management, 'write_publication', write)
+    retried = wait_operation(client, client.post(f"/api/oem/operations/{failed['id']}/retry"))
+    assert retried['status'] == 'succeeded', retried
+
+
+def test_bulk_task_deletion_is_idempotent_and_keeps_task_scopes_separate(client):
+    first, _ = prepare(client, '同名任务')
+    second, _ = prepare(client, '同名任务', west=113.301)
+    preview = client.post('/api/oem/task-deletion-preview', json={'ids': [first['id'], second['id']]}).json()
+    assert preview['task_count'] == 2 and preview['batch_count'] == 2
+    options = {'json': {'ids': preview['ids'], 'preview_token': preview['preview_token']}, 'headers': {'Idempotency-Key': 'bulk-delete'}}
+    response = client.request('DELETE', '/api/oem/tasks', **options)
+    assert response.status_code == 202, response.text
+    for record in response.json():
+        assert wait_operation(client, httpx.Response(202, json=record))['status'] == 'succeeded'
+    repeat = client.request('DELETE', '/api/oem/tasks', **options)
+    assert repeat.status_code == 202
+    assert [row['id'] for row in repeat.json()] == [row['id'] for row in response.json()]
+
+
+def test_restart_resumes_durable_deletion_and_late_remote_is_purged(client, monkeypatch):
+    from types import SimpleNamespace
+    from app.database import SessionLocal
+    from app.models import OemOperation
+    from app.services.oem import management, worker
+    task, batch = prepare(client)
+    management.management_queue.close()
+    try:
+        response = delete(client, 'tasks', task['id'], 'restart-delete')
+        assert response.status_code == 202
+        with SessionLocal() as session:
+            operation = session.get(OemOperation, response.json()['id'])
+            operation.status = 'running'
+            session.commit()
+    finally:
+        management.management_queue.start()
+    assert wait_operation(client, response)['status'] == 'succeeded'
+    requests = []
+    def remote(request):
+        requests.append((request.method, str(request.url)))
+        return httpx.Response(200, json={'purged': True})
+    monkeypatch.setattr(worker, 'service_config', lambda: ('http://inference', {}))
+    monkeypatch.setattr(management, 'httpx', SimpleNamespace(HTTPError=httpx.HTTPError,
+        Client=lambda **options: httpx.Client(transport=httpx.MockTransport(remote), **options)))
+    assert management.remember_late_remote(task['id'], batch['id'], 'late-job')
+    assert wait_operation(client, response)['status'] == 'succeeded'
+    assert requests == [('DELETE', 'http://inference/v1/jobs/late-job?purge=true')]
+    assert client.get(f"/api/oem/tasks/{task['id']}").status_code == 404
+    assert client.get(f"/api/oem/batches/{batch['id']}").status_code == 404

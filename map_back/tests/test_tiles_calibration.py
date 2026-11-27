@@ -168,25 +168,18 @@ def test_legacy_current_package_can_be_copied_and_updated(client, monkeypatch):
         assert package.read("project/nested/model.glb") == b"model"
 
 
-def test_saved_scene_reads_current_model_and_preserves_run_request(client):
+def test_saved_scene_reads_current_model_after_calibration(client):
     layer, _ = prepare(client)
     base = f"/api/assets/{layer['asset_id']}"
     scene = client.post("/api/scenes", json={**draft(), "layers": [layer_state(layer)]})
     assert scene.status_code == 201, scene.text
     saved = scene.json()
-    run = client.post("/api/runs", json={
-        "scene_id": saved["id"], "network": saved["network"], "origin": "S", "destination": "T",
-    })
-    assert run.status_code == 201, run.text
-    input_path = f"/api/runs/{run.json()['run_id']}/input"
-    original_run = client.get(input_path).json()
     first = client.post(f"{base}/versions/calibrate", json=request_body())
     assert first.status_code == 201, first.text
     second = client.post(f"{base}/versions/calibrate", json=request_body(revision=1))
     assert second.status_code == 201, second.text
     assert second.json()["version"] == "1.0.0" and second.json()["revision"] == 2
     assert client.get(f"/api/scenes/{saved['id']}").json() == saved
-    assert client.get(input_path).json() == original_run
     ref = saved["layers"][0]["asset"]
     saved_asset = client.get(f"/api/assets/{ref['asset_id']}/versions/{ref['version']}").json()
     assert client.get(saved_asset["entry_url"]).json()["root"]["transform"][12:15] == [6378157, 40, 60]

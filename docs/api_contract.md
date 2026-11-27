@@ -30,16 +30,8 @@
 | 对象 | `GET /api/objects`、`GET /api/objects/{id}`、`GET /api/objects/summary` | 列表、原始详情、同范围统计 |
 | 范围选择 | `POST /api/objects/select` | Polygon 真实相交与裁剪，返回分页对象 |
 | 时间 | `GET /api/layers/{id}/times`、`GET /api/timeseries` | 可用时次及固定版本时序值 |
-| 路网 | `GET /api/networks`、`GET /api/networks/{id}` | 版本目录与快照；详情可传 `version` |
-| 路网校验 | `POST /api/networks/{id}/validate` | 结构与连通性诊断，可传 `version` |
 | 场景 | `GET /api/scenes`、`POST /api/scenes`、`GET /api/scenes/{id}` | 场景列表、创建和详情 |
 | 场景 | `PUT /api/scenes/{id}`、`DELETE /api/scenes/{id}` | 带 `If-Match` 完整替换或删除 |
-| 运行 | `POST /api/runs`、`GET /api/runs`、`GET /api/runs/{id}` | 提交、历史列表与状态 |
-| 运行控制 | `POST /api/runs/{id}/cancel`、`POST /api/runs/{id}/rerun` | 取消或按旧快照重跑 |
-| 运行删除 | `DELETE /api/runs/{id}` | 删除终态运行及其输入、结果、日志，释放运行资产引用；不删除源数据 |
-| 运行内容 | `GET /api/runs/{id}/input`、`GET /api/runs/{id}/logs`、`GET /api/runs/{id}/result` | 固定输入、UTF-8 日志和成功结果 |
-| 运行导出 | `GET /api/runs/{id}/download?format=json` | 下载 JSON；另支持 `format=geojson` |
-| 运行对账 | `POST /api/runs/reconcile` | 补缺失镜像，报告改动及孤立内容 |
 | 收藏 | `GET /api/bookmarks`、`POST /api/bookmarks` | 地区、点位和工作区收藏 |
 | 收藏 | `PATCH /api/bookmarks/{id}`、`DELETE /api/bookmarks/{id}` | 改名或删除，保留关联场景和运行 |
 
@@ -50,9 +42,9 @@ GeoJSON 使用现有上传接口，`category` 只表示目录分组，文件可�
 `GET /api/upload-limits` 返回四项整数：`geojson_max_bytes`、`zip_max_bytes`、`zip_expanded_max_bytes`（单位均为字节）及 `zip_max_entries`（含目录）。仅返回上传限制，不返回其他环境配置。上传弹窗据此显示限制并校验文件大小，后端仍执行最终检查。
 
 - JSON 使用 UTF-8。接口时间须带时区并按 UTC 输出；GeoJSON 使用 WGS84 经纬度，可选高程为米。相机位置经纬度为度、高度为米，`heading/pitch/roll` 为弧度。
-- 资产引用形如 `{"asset_id":"net-001","version":"1.0.0"}`。发布版本不可变，与 `tileset.json` 的格式版本独立。
+- 资产引用形如 `{"asset_id":"实际资产ID","version":"1.0.0"}`。发布版本不可变，与 `tileset.json` 的格式版本独立。
 - 分页结构为 `{"items":[],"total":0,"page":1,"page_size":20}`，默认每页 20、最多 100；`total` 为筛选后、分页前数量，排序包含稳定 ID。
-- `GET /api/assets` 只有显式传 `page` 或 `page_size` 才返回分页结构，否则保留旧数组。图层目录、自定义图层和收藏列表也返回数组；对象、场景、路网、运行使用分页。
+- `GET /api/assets` 只有显式传 `page` 或 `page_size` 才返回分页结构，否则保留旧数组。图层目录、自定义图层和收藏列表也返回数组；对象、场景和 OEM 任务使用分页。
 - 未知体积、范围、语义、置信度和数值使用 `null`，真实数值 0 保留。
 - HTTP 头 `X-Trace-ID` 与错误体 `trace_id` 对应服务请求日志；场景响应另提供 `ETag`。
 
@@ -154,68 +146,52 @@ GeoJSON 对象 ID 由资产 ID、版本和原始 Feature 序号生成 UUID5；�
 
 `operation` 为 `add/update/delete`。修改、删除须指定 `object_id`，新增、修改须指定 Point `feature`。接口支持本地上传且未受保护的 GeoJSON 单点要素。服务端保留混合文件中的其他要素与属性，发布新快照并返回图层登记。提交及最终发布检查资产版本，冲突返回 `409 POI_SNAPSHOT_CONFLICT`。新建地点可用 `object_type=poi` 明确地点语义。
 
-## 路网、场景与并发
+## 地图场景与 OEM 遥感解译
 
+普通地图场景继续使用 `/api/scenes`，保存相机、图层固定资产版本及时间。更新或删除带 `If-Match: "当前版本"`；冲突返回 409。带收藏引用的场景需先解除收藏。图层快照包含可选 `group_id/group_name/class_id`，保留专题分组。
 
-路网目录按 ID、发布时间倒序及版本分页；详情省略版本时选择最新可用发布版本。读取异常快照返回 409 `NETWORK_INVALID`，校验接口仍返回 200 和 `valid=false/issues`，问题包含具体 `node_ids/edge_ids`。
+旧 `/api/networks` 和 `/api/runs` 接口已移除。普通场景的旧兼容字段仅接受空路网、空起终点、空阻断列表及空运行 ID。
 
-路网为无向 EPSG:4326，节点坐标为经纬度及可选米制高程，边 `length_m/speed_mps` 为有限正数。校验重复节点、重复或反向重复边、自环、缺失节点、孤立点与连通分量。发布逻辑位于 `networks.py`，同 ID 同版本同内容幂等，内容变化需新版本；当前 HTTP 接口提供查询和校验。
+| OEM 接口 | 行为 |
+| --- | --- |
+| `GET/POST /api/oem/tasks` | 分页任务列表／创建任意名称任务 |
+| `GET/PATCH /api/oem/tasks/{id}` | 详情／改名 |
+| `GET/POST /api/oem/tasks/{id}/batches` | 批次列表／multipart manifest 与 files 提取影像，返回 prepared |
+| `GET /api/oem/batches/{id}` | 状态、阶段、进度、来源、定位信息和结果资产 |
+| `POST /api/oem/batches/{id}/submit` | 明确提交后进入 queued；重复提交返回同一批次 |
+| `POST /api/oem/batches/{id}/cancel`、`retry` | 取消／对失败或取消批次重试 |
+| `POST /api/oem/batches/{id}/publish` | 由批次所属任务决定成果组，携带 `expected_version`；拒绝跨任务 group_id；重复发布不创建额外图层 |
+| `GET /api/oem/groups`、`GET/PATCH /api/oem/groups/{id}` | 唯一任务归属、八类图层、面积占比／同步任务与活动分组改名 |
+| `GET /api/oem/comparison` | batch_id 或 group_id+version，返回固定原图和分类瓦片 URL |
+| `GET /api/oem/tiles/{original或result}/{z}/{x}/{y}.png` | 透明 PNG 瓦片，原图与分类采用相同覆盖顺序 |
 
-场景保存相机、图层、路网、起终点、阻断边、参数、种子、当前时刻和运行引用。图层包含 `layer_id/asset/map_attached/map_visible/map_opacity/order`；底图 asset 为 null，其余层固定有效资产版本。场景保存独立于全局图层状态；删除全局登记后，场景保留旧绑定和引用。
+准备影像及发布支持 1–200 字符 `Idempotency-Key`，同键不同内容返回 409。发布预期版本不匹配返回 409，刷新区域组后重试。批次处理与发布分开：识别成功不自动改变地图。
 
-创建场景返回 201、版本 1 和 `ETag: "1"`。PUT 完整替换、DELETE 删除均要求 `If-Match: "当前版本"`；缺失返回 400 `IF_MATCH_REQUIRED`，格式错误返回 400 `INVALID_IF_MATCH`，过期返回 409 `SCENE_VERSION_CONFLICT` 并附 `current_version`。并发使用同版本更新仅一次成功，成功更新版本加一，删除成功返回 204。
+资产类型新增 raster，来源新增 generated；栅格不作为普通 GeoJSON 图层登记，分类面沿用现有资产、索引和地图图层流程。资产返回 `origin/oem_task_id/oem_task_name/oem_batch_id/oem_role`，图层返回 `origin/task_id/group_id/class_id`，归属不按名称或 generated 推断。统计兼容字段 run_count 统计已进入识别流程且未删除的批次，排除 positioning/prepared。
 
-场景只保存当前版本。`GET /api/scenes/{id}?version=1` 校验当前版本是否为 1，变化返回 409，已删除返回 404。`GET /api/scenes` 支持可选 `q` 参数，按名称包含或完整场景 ID 匹配后分页。完整 ID 匹配优先，其余按更新时间倒序和 ID 排列。删除带收藏引用的场景返回 409 `SCENE_BOOKMARKED`，解除收藏后可重试。历史运行独立保留。
+| 管理与上传接口 | 行为 |
+| --- | --- |
+| `GET /api/oem/{tasks或batches}/{id}/deletion-preview` | 批次、图层、清理/保留资产和 preview_token |
+| `DELETE /api/oem/{tasks或batches}/{id}` | JSON 传 preview_token，返回 202 持久操作；使用 Idempotency-Key |
+| `POST /api/oem/task-deletion-preview` | `{ids:[…]}` 或 `{all:true}`，返回服务端完整任务集合与影响数量 |
+| `DELETE /api/oem/tasks` | `{ids:[…],preview_token}` 与幂等键，原子登记批量任务删除操作 |
+| `GET /api/oem/operations`、`GET /api/oem/operations/{id}` | 查询 queued/running/succeeded/failed、阶段、错误与待清理项 |
+| `POST /api/oem/operations/{id}/retry` | 重试失败操作；清理失败只继续清理，不重复撤回 |
+| `POST /api/oem/tasks/{id}/images` | multipart file，1 GiB 上限；返回 positioning 批次、原始资产与影像尺寸/坐标信息 |
+| `GET /api/oem/batches/{id}/image-preview` | EXIF 方向归一的原图预览，控制点以完整原图像素记录 |
+| `POST /api/oem/batches/{id}/placement-preview` | `{mode:embedded或control_points,points:[{x,y,longitude,latitude}],geometry?:Polygon}`；返回配准叠加图、范围与 errors_m/rmse_m |
+| `POST /api/oem/batches/{id}/prepare-image` | 确认定位与可选内部选区，生成地理配准输入，状态变为 prepared；此前禁止 submit |
+| `GET /api/management/tree` | kind=layers/assets，parent 节点 ID，page/page_size 与筛选；返回文件夹/叶子和完整 count |
+| `POST /api/management/selection-preview` | `{kind,rules:[{node,selected}],query,nodes}`；按规则顺序选择/排除全部匹配成员，返回完整数量、节点选中数、阻止引用及 preview_token |
+| `POST /api/management/selection` | 上述选择加 action/preview_token；图层支持 attach/detach/show/hide，资产支持 delete；范围变化返回 409 |
 
-场景可保存未选择路网或未完成起终点的草稿；已填写字段必须有效，提交运行时起终点必须完整。未知字段拒绝，阻断正式边去重排序，`run_id` 必须存在。场景解除或删除释放自身引用，历史运行引用继续保护资产。
+树筛选支持 q、type、status、source_kind、source、task_id、from/to 和 sort。展开与分页不限制父节点操作范围；资产一份一叶，版本留在详情。OEM 单类图层只允许地图状态操作，普通登记编辑/删除接口返回 409。
 
-## 运行、幂等与结果
+删除已发布批次按当前成果记录的原发布顺序重建，成功后统一切换八类、统计与整体对比；空集合清空活动图层。场景与有效历史发布引用保护资产，引用类型包含 oem_batch/oem_publication。删除任务不删除场景或收藏。晚到推理结果只进入清理，不重新登记。
 
-提交前先通过界面或场景 API 创建场景。请求示例中的 `scene_id` 替换为实际 ID：
+推理服务 `DELETE /v1/jobs/{id}` 保持取消语义；加 `?purge=true` 请求清理。运行中返回 pending，释放文件后清理，完成返回 `purged:true`；404 视为已清理。`GET /health` 返回 `job_purge:true` 表示支持清理协议。
 
-```json
-{"scene_id":"实际场景ID","network":{"asset_id":"net-001","version":"1.0.0"},"origin":"S","destination":"T","blocked_edges":["B-T"],"params":{"mode":"car"},"seed":0}
-```
-
-提交原子读取当前场景版本，保存 `request/scene/model_version/data_version` 快照。请求的路网和路径参数用于本次计算；非法节点或正式边返回 422，校验通过后才创建运行。
-
-### 幂等与输入哈希
-
-`Idempotency-Key` 去除首尾空格后长度为 1～200 字符。首次创建返回 201；同键同规范输入返回 200 和原 run_id，同键不同输入或场景版本返回 409 `IDEMPOTENCY_CONFLICT`。省略键或使用新键可创建新运行。
-
-提交响应未知时复用相同键和请求体，并保持场景版本；先更新场景会改变输入哈希。自动重连恢复读取，前端由“重试同一次提交”确认未知写入。
-
-`inputs_sha256` 的哈希对象为规范请求、场景输入、`scene_version/model_version/data_version`：阻断边去重排序，场景图层按 `order/layer_id` 排序，补齐参数默认值。场景 ID、版本和时间元数据及 run_id 从场景正文移除，版本另存于哈希对象；请求仍含 scene_id。运行 ID、运行时间、幂等键和 trace_id 不参与哈希。
-
-规范 JSON 采用 UTF-8、递归键排序、紧凑分隔符、不转义中文、拒绝 NaN/Infinity，SHA-256 输出小写十六进制。实现见 [run_store.py](../map_back/app/services/run_store.py) 和 [run_artifacts.py](../map_back/app/services/run_artifacts.py)。
-
-### 状态、取消与恢复
-
-`DELETE /api/runs/{id}` 成功返回 204，重复删除仍返回 204；只允许 `succeeded/failed/cancelled`，活动运行返回 `409 RUN_NOT_TERMINAL`。场景或收藏仍引用该运行时返回 `409 RUN_IN_USE`，`detail.references` 列出引用来源。删除和结果文件发布共享锁，提交前的文件清理或数据库提交失败会恢复原记录和目录；提交后的隔离恢复副本清理失败会记录日志，由启动或运行对账重试。源资产和其他历史运行不受影响。
-
-历史图层读取按场景或运行快照验证固定资产引用；旧登记或原场景已删除但资产仍存在时可以继续恢复。新快照可携带图层 `name/category`，旧快照省略这些字段时保持原输入哈希。
-
-状态为 `queued → running → succeeded/failed/cancelled`，排队任务可直接取消；运行中取消等待计算子进程退出后记录终态及结束时间，终态取消返回 409 `RUN_TERMINAL`。
-
-队列在单个 uvicorn 进程中按提交时间和 ID 领取任务。模型计算超过 60 秒记录 `failed/RUN_TIMEOUT`；正常停服中断记录 `SERVICE_STOPPED`，异常重启将遗留 running 记录为 `failed/RUN_INTERRUPTED` 并继续 queued。记录包含输入哈希、模型与数据版本、场景版本、时间、耗时、错误及首次提交的 trace_id。
-
-历史列表支持 `scene_id/status/from/to`，日期须带时区，端点包含，from 晚于 to 返回 422；按提交时间倒序及 ID 分页。
-
-### 结果、镜像与重跑
-
-模型 `dijkstra-undirected-v1` 按显式长度求最短路，等长按完整节点序列字典序选择，预计秒数逐边累计。内置路网与三种验证情形见[数据与模型说明](数据与模型说明.md)和[功能说明](功能说明.md)。
-
-不可达返回 `reachable=false,path=[],length_m=null,duration_s=null`，仍为成功结果；同起终点返回单节点路径、0 米和 0 秒。基准不可达或长度为 0 时增幅为 null；两条路线均可达且节点序列不同时 `rerouted=true`。绕行结果结构：
-
-```json
-{"run_id":"示例运行ID","baseline":{"path":["S","A","B","T"],"length_m":660,"duration_s":66,"reachable":true},"blocked":{"path":["S","A","C","D","T"],"length_m":960,"duration_s":96,"reachable":true},"metrics":{"increase_percent":45.45454545454545,"rerouted":true},"created_at":"2026-10-25T04:00:01Z"}
-```
-
-数据库提交后生成 `storage/runs/{run_id}/input.json`、成功结果 `result.json` 和 `run.log`。缺失镜像可由对账重建，内容不一致返回 409 `RUN_ARTIFACT_CHANGED` 并保留文件；孤立结果、目录分别报告 `ORPHAN_RUN_RESULT/ORPHAN_RUN_DIRECTORY`。日志接口读取数据库记录，JSON 下载字节与规范结果镜像一致，GeoJSON 导出路径及实际阻断边并附版本和哈希。
-
-`POST /api/runs/{id}/rerun` 使用空请求体，复制原始快照、哈希和资产引用，新键创建新 run_id。原场景修改或删除后仍可重跑，原运行及成功结果保留；旧模型不可执行返回 409 `MODEL_VERSION_UNAVAILABLE`。幂等键在提交和重跑之间全局共用。
-
-运行独立保存资产引用，删除场景、图层或取消运行均保留历史引用。
+独立服务地址和令牌通过主后端环境配置，跨机器无需共享磁盘；服务契约和状态恢复见 [OEM 服务说明](../oem_service/README.md)。
 
 ## 时序与工作区收藏
 
@@ -229,9 +205,9 @@ GeoJSON 对象 ID 由资产 ID、版本和原始 Feature 序号生成 UUID5；�
 
 ### 收藏与链接
 
-收藏支持 `kind=region|point|scene`。地区和点位沿用位置字段，`state=null`；工作区收藏位置字段为 null，state 保存 `page/scene_id/scene_version/run_id/time/resolution/camera/comparison`，page 为 map 或 simulation，comparison 仅供地图双视图使用。
+收藏支持 `kind=region|point|scene`。地区和点位沿用位置字段，`state=null`；工作区收藏位置字段为 null，state 保存 `page/scene_id/scene_version/run_id/time/resolution/camera/comparison`，page 为 map，comparison 仅供地图双视图使用。
 
-创建前由前端保存独立场景，后端在同一写事务校验场景、版本与运行；`state.run_id` 须与捕获场景一致。冲突返回 409 `SCENE_VERSION_CONFLICT`，错误运行返回 422 `RUN_NOT_FOUND/SCENE_RUN_MISMATCH`。改名保留状态和创建时间，删除收藏保留场景及运行；失效引用继续出现在列表供诊断。
+创建前由前端保存独立场景，后端在同一写事务校验场景和版本；`state.run_id` 仅接受 null。冲突返回 409 `SCENE_VERSION_CONFLICT`。改名保留状态和创建时间，删除收藏保留场景和资产；失效引用继续出现在列表供诊断。
 
 已捕获场景保留的旧图层绑定可通过 `layer_id/asset_id/version` 查询对象与时序，服务核对该场景的图层及资产引用；没有对应引用的错绑仍返回 422。
 
@@ -258,4 +234,4 @@ GeoJSON 对象 ID 由资产 ID、版本和原始 Feature 序号生成 UUID5；�
 
 适用的本地上传普通 GeoJSON 首次成功发布显示产物后，设置七天原文件保留期。重试不延长该版本期限。清理前确认完整快照、显示产物及原文件路径与大小。失败、排队、迁移未验证或原文件清单不符时保留原文件。默认资源、外部资源、建筑拉伸、时序和 3D Tiles 不参与自动清理。
 
-清理后 `source_state=expired`。`GET /api/assets/{asset_id}/download` 返回 410 `SOURCE_EXPIRED`，完整 GeoJSON 导出、对象查询及 POI 编辑继续使用完整快照。原文件到期不将资产标记为 missing。使用规范化的 GeoJSON 版本入口作为图层 `url`，可以登记到该固定版本。删除资产仍受图层、场景和历史运行引用保护；成功删除会取消显示任务并清理正式产物。
+清理后 `source_state=expired`。`GET /api/assets/{asset_id}/download` 返回 410 `SOURCE_EXPIRED`，完整 GeoJSON 导出、对象查询及 POI 编辑继续使用完整快照。原文件到期不将资产标记为 missing。使用规范化的 GeoJSON 版本入口作为图层 `url`，可以登记到该固定版本。删除资产仍受图层、场景和识别批次引用保护；成功删除会取消显示任务并清理正式产物。

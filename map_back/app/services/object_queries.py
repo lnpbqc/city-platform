@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.services.builtin_assets import BUILTIN_LAYERS, CAMPUS_KEYS, builtin_asset_id
 from app.errors import ApiProblem
-from app.models import Asset, AssetVersion, Layer, ObjectIndex, Scene, SceneAssetReference, SpatialObject, Run, RunAssetReference
+from app.models import Asset, AssetVersion, Layer, ObjectIndex, Scene, SceneAssetReference, SpatialObject
 from app.services.spatial import area_m2, clip_geometry, parse_bbox, representative_coordinates, selection_polygon
 from app.schemas.objects import ObjectFilters, ObjectListFilters, ObjectSelectionInput
 
@@ -31,10 +31,6 @@ def snapshot_layers(session: Session, query: ObjectFilters):
         .where(SceneAssetReference.asset_id == query.asset_id, SceneAssetReference.asset_version == query.version))
     layers = [layer for document in documents for layer in document['layers']
               if layer['layer_id'] == query.layer_id and layer['asset'] == reference]
-    runs = session.scalars(select(Run.input_snapshot).join(RunAssetReference, RunAssetReference.run_id == Run.id)
-        .where(RunAssetReference.asset_id == query.asset_id, RunAssetReference.asset_version == query.version))
-    layers.extend(layer for snapshot in runs for layer in snapshot['scene']['layers']
-                  if layer['layer_id'] == query.layer_id and layer['asset'] == reference)
     return layers
 
 

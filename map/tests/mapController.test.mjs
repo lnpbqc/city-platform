@@ -232,6 +232,8 @@ class Handler {
 }
 mock.module('cesium', {
   exports: {
+    ImageMaterialProperty: class { constructor(options) { Object.assign(this, options) } },
+    Rectangle: { fromDegrees: (...bounds) => bounds },
     Viewer,
     Resource,
     EasingFunction,
@@ -309,7 +311,7 @@ mock.module('cesium', {
     },
     ClassificationType: { TERRAIN: 0 },
     ScreenSpaceEventHandler: Handler,
-    ScreenSpaceEventType: { LEFT_CLICK: 1, MOUSE_MOVE: 2, LEFT_DOWN: 3, LEFT_UP: 4, PINCH_MOVE: 5 },
+    ScreenSpaceEventType: { LEFT_CLICK: 1, MOUSE_MOVE: 2, LEFT_DOWN: 3, LEFT_UP: 4, PINCH_MOVE: 5, LEFT_DOUBLE_CLICK: 6 },
     Entity: Noop,
     SceneMode: { SCENE3D: 3, SCENE2D: 2, MORPHING: 0 },
     createWorldImageryAsync() {},
@@ -325,6 +327,24 @@ mock.module('cesium', {
   },
 })
 const { createMapController } = await import('../src/map/mapController.ts')
+
+test('image registration overlays stay inside their rectangle even without a basemap', async () => {
+  const { controller } = setup()
+  try {
+    await controller.setImageOverlay('current', [113, 23, 114, 24], .6)
+    const entity = viewer.entities.values.find(entity => entity.rectangle)
+    assert.ok(entity)
+    assert.deepEqual(entity.rectangle.coordinates, [113, 23, 114, 24])
+    assert.equal(entity.rectangle.material.image, 'current')
+    controller.setImageOverlayOpacity(.25)
+    assert.equal(entity.rectangle.material.color.getValue().alpha, .25)
+    await controller.setImageOverlay('replacement', [113, 23, 113.5, 23.5])
+    assert.ok(!viewer.entities.values.includes(entity))
+    assert.equal(viewer.entities.values.filter(entity => entity.rectangle).length, 1)
+    await controller.setImageOverlay(null)
+    assert.equal(viewer.entities.values.filter(entity => entity.rectangle).length, 0)
+  } finally { controller.destroy() }
+})
 
 test('legacy basemap visibility, opacity and removal do not override the selected base imagery', async () => {
   const { controller } = setup()
@@ -1304,76 +1324,6 @@ test('point picking prioritizes terrain, adds a marker and returns WGS84 coordin
   controller.destroy()
 })
 
-test('simulation overlay uses result edges, maps road and cross picks to the formal ID, and cleans old entities', () => {
-  const { controller, picks } = setup()
-  const network = { nodes: [{ id: 'S', coordinates: [113, 23] }, { id: 'T', coordinates: [114, 23] }],
-    edges: [{ id: 'S-T', source: 'S', target: 'T' }] }
-  const selected = []
-  controller.showSimulation(network, ['S-T'], {
-    baseline: { reachable: true, path: ['S', 'T'] }, blocked: { reachable: false, path: [] },
-  }, id => selected.push(id))
-  const route = viewer.entities.values.find(entity => entity.properties?.simulation_role === 'baseline')
-  assert.deepEqual(route.polyline.positions.map(position => [position.longitude, position.latitude]), [[113, 23], [114, 23]])
-  const cross = viewer.entities.values.find(entity => entity.properties?.simulation_role === 'blocked_edge')
-  assert.equal(cross.label.text, '×')
-  viewer.scene.pick = () => ({ id: cross })
-  click({ position: new Cartesian2(20, 30) })
-  assert.deepEqual(selected, ['S-T'])
-  assert.deepEqual(picks, [])
-  const previous = [...viewer.entities.values]
-  controller.showSimulation(network)
-  assert.ok(previous.every(entity => !viewer.entities.values.includes(entity)))
-  assert.equal(viewer.entities.values.length, 3)
-  controller.showSimulation(null)
-  assert.equal(viewer.entities.values.length, 0)
-  controller.destroy()
-})
-
-test('simulation draws each calculated route continuously and only labels important nodes', () => {
-  const { controller } = setup()
-  const network = { nodes: [{ id: 'S', coordinates: [113, 23] }, { id: 'A', coordinates: [113.01, 23] }, { id: 'T', coordinates: [113.02, 23] }],
-    edges: [{ id: 'S-A', source: 'S', target: 'A' }, { id: 'A-T', source: 'A', target: 'T' }] }
-  controller.showSimulation(network, [], { baseline: { reachable: true, path: ['S', 'A', 'T'] }, blocked: { reachable: false, path: [] } })
-  const paths = viewer.entities.values.filter(entity => entity.properties?.simulation_role === 'baseline')
-  assert.equal(paths.length, 1)
-  assert.equal(paths[0].polyline.positions.length, 3)
-  const names = viewer.entities.values.filter(entity => entity.label?.text).map(entity => entity.label.text)
-  assert.deepEqual(names.sort(), ['S', 'T'])
-  controller.destroy()
-})
-
-test('replay updates two existing map markers and removes them on reset and destroy', () => {
-  const { controller, picks } = setup()
-  controller.showReplay({ baseline: [113, 23], blocked: [114, 24] })
-  assert.equal(viewer.entities.values.length, 2)
-  const [baseline, blocked] = viewer.entities.values
-  assert.equal(baseline.properties.simulation_role, 'replay_baseline')
-  for (let index = 0; index < 100; index++)
-    controller.showReplay({ baseline: [113 + index / 100, 23], blocked: [114, 24] })
-  assert.equal(viewer.entities.values.length, 2)
-  assert.equal(viewer.entities.values[0], baseline)
-  assert.deepEqual(baseline.position.getValue(), { longitude: 113.99, latitude: 23, height: 0 })
-  viewer.scene.pick = () => ({ id: blocked })
-  click({ position: new Cartesian2(20, 30) })
-  assert.deepEqual(picks, [], 'a replay marker is not a source object')
-  controller.showReplay({ baseline: null, blocked: [114, 24] })
-  assert.deepEqual(viewer.entities.values, [blocked])
-  controller.destroy()
-  assert.equal(viewer.entities.values.length, 0)
-})
-
-test('point picking falls back to the ellipsoid and intercepts object selection', () => {
-  const { controller, picks } = setup()
-  viewer.scene.pick = () => { throw new Error('property picking must be paused') }
-  viewer.camera.pickEllipsoid = () => ({ longitude: 114, latitude: 24 })
-  let selected
-  controller.beginPointPicking((point) => { selected = point })
-  click({ position: new Cartesian2(10, 20) })
-  assert.deepEqual(selected, { longitude: 114, latitude: 24 })
-  assert.deepEqual(picks, [null])
-  controller.destroy()
-})
-
 test('a sky click keeps point picking active and cancellation restores normal picking', () => {
   const { controller, notices, picks } = setup()
   let count = 0
@@ -1814,6 +1764,23 @@ test('empty controllers and whole-file GeoJSON do not start a cache eviction tim
   geoRequest.resolve(new GeoJsonDataSource())
   await controller.load(layer)
   assert.ok(!intervals.includes(15000))
+})
+
+test('a hidden uninitialized viewport waits without a loading spinner and loads when shown', async t => {
+  const { controller, layer, state } = staticViewport(t)
+  const loading = controller.load(layer)
+  layer.visible = false
+  controller.appearance(layer)
+  await loading
+  controller.appearance(layer)
+  assert.equal(state.requests.length, 0)
+  assert.equal(layer.status, 'idle')
+  layer.visible = true
+  controller.appearance(layer)
+  assert.equal(layer.status, 'loading')
+  await flush()
+  assert.equal(state.requests.length, 1)
+  assert.equal(layer.status, 'ready')
 })
 
 test('static GeoJSON shares pending loads and preserves its source identity', async t => {
@@ -2709,6 +2676,77 @@ test('drawing gestures use a separate surface so the camera never receives the d
   controller.cancelAreaSelection()
   assert.equal(drawingHandler.destroyed, true)
   assert.equal(drawingHandler.target.removed, true)
+  assert.equal(viewer.scene.screenSpaceCameraController.enableInputs, true)
+  controller.destroy()
+})
+
+test('polygon double-click closes once and merges both clicks into the final vertex', () => {
+  const { controller } = setup()
+  viewer.scene.globe.pick = ray => ({ longitude: 113 + ray.center.x / 1000, latitude: 23 + ray.center.y / 1000 })
+  const results = [], camera = controller.getCamera()
+  controller.beginAreaSelection('polygon', geometry => results.push(geometry))
+  const drawingHandler = viewer.handlers.at(-1)
+  const doubleClick = drawingHandler.getInputAction(6)
+  assert.equal(typeof doubleClick, 'function')
+  assert.equal(viewer.handlers[0].getInputAction(6), undefined, 'double-click finish belongs only to the drawing surface')
+  click({ position: new Cartesian2(10, 10) })
+  click({ position: new Cartesian2(20, 10) })
+  click({ position: new Cartesian2(20, 20) })
+  click({ position: new Cartesian2(21, 20) })
+  doubleClick({ position: new Cartesian2(21, 20) })
+  assert.deepEqual(results, [{ type: 'Polygon', coordinates: [[[113.01, 23.01], [113.02, 23.01], [113.021, 23.02], [113.01, 23.01]]] }])
+  assert.deepEqual(controller.getCamera(), camera)
+  assert.equal(drawingHandler.destroyed, true)
+  assert.equal(viewer.scene.screenSpaceCameraController.enableInputs, true)
+  doubleClick({ position: new Cartesian2(21, 20) })
+  assert.equal(results.length, 1)
+  controller.destroy()
+})
+
+test('an incomplete double-click keeps drawing and a later double-click can finish', () => {
+  const { controller, notices } = setup()
+  viewer.scene.globe.pick = ray => ({ longitude: 113 + ray.center.x / 1000, latitude: 23 + ray.center.y / 1000 })
+  const results = []
+  controller.beginAreaSelection('polygon', geometry => results.push(geometry))
+  const drawingHandler = viewer.handlers.at(-1)
+  const doubleClick = drawingHandler.getInputAction(6)
+  assert.equal(typeof doubleClick, 'function')
+  click({ position: new Cartesian2(10, 10) })
+  click({ position: new Cartesian2(20, 10) })
+  click({ position: new Cartesian2(20, 10) })
+  doubleClick({ position: new Cartesian2(20, 10) })
+  assert.equal(results.length, 0)
+  assert.match(notices.at(-1), /至少需要三个/)
+  assert.equal(drawingHandler.destroyed, undefined)
+  assert.equal(viewer.scene.screenSpaceCameraController.enableInputs, false)
+  click({ position: new Cartesian2(20, 20) })
+  click({ position: new Cartesian2(20, 20) })
+  doubleClick({ position: new Cartesian2(20, 20) })
+  assert.equal(results[0].coordinates[0].length, 4)
+  controller.destroy()
+})
+
+test('zoom buttons preserve in-progress polygon vertices and cancellation remains available', () => {
+  const { controller } = setup()
+  viewer.scene.globe.pick = ray => ({ longitude: 113 + ray.center.x / 1000, latitude: 23 + ray.center.y / 1000 })
+  let zoomIn = 0, zoomOut = 0
+  viewer.camera.zoomIn = () => zoomIn++
+  viewer.camera.zoomOut = () => zoomOut++
+  const results = []
+  controller.beginAreaSelection('polygon', geometry => results.push(geometry))
+  click({ position: new Cartesian2(10, 10) })
+  click({ position: new Cartesian2(20, 10) })
+  controller.zoom(1); controller.zoom(1); controller.zoom(-1)
+  assert.equal(zoomIn, 2); assert.equal(zoomOut, 1)
+  assert.equal(viewer.scene.screenSpaceCameraController.enableInputs, false)
+  click({ position: new Cartesian2(20, 20) })
+  assert.equal(controller.finishAreaSelection(), true)
+  assert.equal(results[0].coordinates[0].length, 4)
+  let cancelled = false
+  controller.beginAreaSelection('polygon', () => assert.fail('cancelled selection must not finish'), () => { cancelled = true })
+  controller.zoom(1)
+  controller.cancelAreaSelection()
+  assert.equal(cancelled, true)
   assert.equal(viewer.scene.screenSpaceCameraController.enableInputs, true)
   controller.destroy()
 })

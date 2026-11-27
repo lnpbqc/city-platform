@@ -106,7 +106,7 @@ function changeOpacity(event: Event) {
               ? '已加载'
               : layer.status === 'error'
                 ? '加载失败'
-                : '未加入地图'
+                : layer.attached ? '等待显示' : '未加入地图'
         }}</span
       >
       <span class="object-count">{{ objectCountLabel(layer) }}</span>
@@ -212,6 +212,8 @@ function changeOpacity(event: Event) {
   padding: 8px;
   border-bottom: 1px solid var(--line);
 }
+.layer-item:focus-within { background: #edf3ff; }
+.layer-main :is(.visibility-button, .locate-button, .details-toggle):hover { background: #dfeaff; color: var(--blue); }
 .layer-metadata { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: #475569; }
 .layer-metadata dt { color: #64748b; }
 .layer-metadata dd { margin: 0; overflow-wrap: anywhere; }
@@ -326,6 +328,7 @@ function changeOpacity(event: Event) {
   color: #1d4ed8;
 }
 .load-progress { display: grid; gap: 4px; margin: 6px 0; font-size: 12px; color: #475569; }
+.layer-main > .load-progress { grid-column: 2 / -1; min-width: 0; margin: 4px 0 0; line-height: 1.5; }
 .load-progress progress { width: 100%; height: 5px; accent-color: var(--blue); }
 .status.error {
   color: #b42318;

@@ -15,7 +15,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.database import FILES_DIR, STORAGE_DIR
-from app.models import Asset, AssetVersion, Layer, Run, RunAssetReference, Scene, SceneAssetReference
+from app.models import Asset, AssetVersion, Layer, Scene, SceneAssetReference
 from app.errors import ApiProblem
 from app.services.asset_metadata import build_metadata
 from app.services.builtin_assets import RETIRED_ASSET_IDS, builtin_asset_files, builtin_asset_for_url, builtin_asset_location
@@ -264,15 +264,22 @@ def asset_for_url(session: Session, url: str, kind: str):
 
 
 def references(session: Session, identity: str):
+    from app.models import OemBatch, OemPublication, ThematicGroup
     linked = [{"id": layer.id, "name": layer.name} for layer in session.scalars(select(Layer).where(Layer.asset_id == identity).order_by(Layer.created_at))]
     linked.extend({"type": "scene", "id": scene.id, "name": scene.document["name"], "version": scene.version,
                    "asset_version": reference.asset_version} for scene, reference in session.execute(
                        select(Scene, SceneAssetReference).join(SceneAssetReference, Scene.id == SceneAssetReference.scene_id)
                        .where(SceneAssetReference.asset_id == identity).order_by(Scene.created_at, Scene.id, SceneAssetReference.asset_version)))
-    linked.extend({"type": "run", "id": run.id, "name": run.input_snapshot["scene"]["name"], "version": run.scene_version,
-                   "asset_version": reference.asset_version} for run, reference in session.execute(
-                       select(Run, RunAssetReference).join(RunAssetReference, Run.id == RunAssetReference.run_id)
-                       .where(RunAssetReference.asset_id == identity).order_by(Run.submitted_at, Run.id, RunAssetReference.asset_version)))
+    linked.extend({'type': 'oem_batch', 'task_id': batch.task_id, 'id': batch.id, 'name': 'OEM 识别批次 ' + batch.id} for batch in session.scalars(
+        select(OemBatch).where((OemBatch.input_asset_id == identity) | (OemBatch.result_asset_id == identity) |
+                              (OemBatch.original_asset_id == identity))))
+    asset = session.get(Asset, identity)
+    if asset and asset.origin == 'simulation':
+        for publication in session.scalars(select(OemPublication)):
+            if any(row['asset_id'] == identity for row in publication.document.get('layers', [])):
+                group = session.get(ThematicGroup, publication.group_id)
+                linked.append({'type': 'oem_publication', 'id': publication.id, 'task_id': group.task_id,
+                    'name': f'{group.name} · 成果版本 {publication.version}'})
     return linked
 
 
@@ -445,7 +452,7 @@ def set_calibrated_layer(layer: Layer, version: AssetVersion) -> None:
 
 def asset_record(session: Session, asset: Asset, detail=False, inspect_files=True):
     from app.services.rendering import describe, expired_source
-    fields = ("id", "original_name", "type", "entry_url", "byte_size", "file_count", "uploaded_at", "discovered_at", "status", "error", "current_version", "source_kind", "protected", "name", "source", "coordinate_description")
+    fields = ("id", "original_name", "type", "entry_url", "byte_size", "file_count", "uploaded_at", "discovered_at", "status", "error", "current_version", "source_kind", "protected", "name", "source", "coordinate_description", "origin", "oem_task_id", "oem_task_name", "oem_batch_id", "oem_role")
     result = {key: getattr(asset, key) for key in fields}
     from app.models import ObjectIndex
     state = session.get(ObjectIndex, (asset.id, asset.current_version))
@@ -594,6 +601,11 @@ def prepare_download(session: Session, identity: str):
                 shutil.copyfile(root / entry, target)
                 filename = Path((asset.original_name or "data.geojson").replace("\\", "/")).name
                 media_type = "application/geo+json"
+            elif asset.type == 'raster':
+                target = temporary / 'image.tif'
+                shutil.copyfile(root / entry, target)
+                filename = Path(asset.original_name or 'image.tif').name
+                media_type = 'image/tiff'
             else:
                 raise HTTPException(409, "未识别的数据类型，不能下载")
             if version and version.file_manifest:
@@ -621,7 +633,7 @@ def _delete_asset(session: Session, identity: str):
     if linked:
         counts = {kind: len({reference["id"] for reference in linked if reference.get("type", "layer") == kind})
                   for kind in ("layer", "scene", "run")}
-        message = f"资产仍被 {counts['layer']} 个图层、{counts['scene']} 个场景、{counts['run']} 个历史运行引用"
+        message = f"资产仍被 {len(linked)} 处引用，请先在所属任务、图层或场景中解除引用"
         raise HTTPException(409, {"message": message, "references": linked, "reference_count": len(linked)})
     if asset.source_kind == "external":
         session.delete(asset)

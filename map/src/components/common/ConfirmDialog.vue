@@ -2,13 +2,15 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { LoaderCircle, X } from '@lucide/vue'
 
-defineProps<{
+withDefaults(defineProps<{
   title: string
   confirmLabel: string
   busy: boolean
   error?: string
   blocked?: boolean
-}>()
+  tone?: 'danger' | 'primary'
+  busyLabel?: string
+}>(), { tone: 'danger', busyLabel: '正在删除…' })
 const emit = defineEmits<{ close: []; confirm: [] }>()
 const dialog = ref<HTMLElement | null>(null)
 const cancel = ref<HTMLButtonElement | null>(null)
@@ -56,7 +58,7 @@ onBeforeUnmount(() => {
     <section
       ref="dialog"
       class="confirm-dialog"
-      role="alertdialog"
+      :role="tone === 'danger' ? 'alertdialog' : 'dialog'"
       aria-modal="true"
       aria-labelledby="confirm-title"
       aria-describedby="confirm-content"
@@ -86,12 +88,12 @@ onBeforeUnmount(() => {
         >
           取消</button
         ><button
-          class="danger-button"
+          :class="tone === 'primary' ? 'primary-button' : 'danger-button'"
           :disabled="busy || blocked"
           @click="emit('confirm')"
         >
           <LoaderCircle v-if="busy" :size="15" class="spin" />{{
-            busy ? '正在删除…' : confirmLabel
+            busy ? busyLabel : confirmLabel
           }}
         </button>
       </footer>

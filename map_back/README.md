@@ -1,7 +1,8 @@
 # 地图后端
 
-FastAPI + SQLAlchemy + Alembic + SQLite，提供资产、图层、对象查询、场景、时序、收藏与持久运行队列。Alembic 是建表和数据库迁移入口。
+FastAPI + SQLAlchemy + Alembic + SQLite，提供资产、图层、对象查询、场景、时序、收藏与OEM 持久识别队列。Alembic 是建表和数据库迁移入口。
 
+- [OEM 独立服务](../oem_service/README.md)：模型、权重、HTTP 连接及任务恢复。
 - [项目入口与快速启动](../README.md)
 - [部署说明](../docs/部署说明.md)：环境配置、存储、备份恢复与排障。
 - [开发说明](../docs/开发说明.md)：模块边界、测试和性能工具。

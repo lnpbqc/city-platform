@@ -9,8 +9,9 @@ const asset = { id: 'asset-one', name: '点位资产', original_name: 'points.ge
   protected: false, entry_url: '/data-files/asset-one/data.geojson', status: 'active', error: '', byte_size: 20, file_count: 1,
   uploaded_at: null, discovered_at: '2026-10-25T00:00:00Z', current_version: '1.0.0', source: '', references: [], reference_count: 0 }
 const overview = { asset_count: 61, object_count: 8, run_count: 3, total_byte_size: 100, assets_by_type: { geojson: 61 }, assets_added_last_7_days: 2 }
-let calls, list, statistics, storageStatistics
+let calls, list, statistics, storageStatistics, registeredLayers
 beforeEach(() => {
+  registeredLayers = []
   calls = { pages: [], statistics: 0, storage: 0, detail: [], writes: 0 }
   list = async query => ({ items: [asset], total: 61, ...query })
   statistics = async () => overview
@@ -21,6 +22,19 @@ beforeEach(() => {
 })
 mock.module('../src/api/api.ts', { exports: {
   ApiError: class extends Error {},
+  request: async path => {
+    const url = new URL(path, 'http://test')
+    if (url.pathname !== '/api/management/tree') throw new Error('Unexpected tree request: ' + url.pathname)
+    const kind = url.searchParams.get('kind'), parent = url.searchParams.get('parent')
+    const query = { ...Object.fromEntries(url.searchParams), page: Number(url.searchParams.get('page') || 1), page_size: 20 }
+    if (!parent) return { items: [{ id: kind + '-root', name: kind === 'assets' ? '普通资产' : '普通图层', node_type: 'folder', count: kind === 'assets' ? 61 : registeredLayers.length, scope: { origin: 'ordinary' } }], total: 1, page: 1, page_size: 20 }
+    if (kind === 'assets') {
+      calls.pages.push(query)
+      const result = await list(query)
+      return { ...result, items: result.items.map(record => ({ id: record.id, name: record.name, node_type: 'asset', count: 1, scope: { origin: 'ordinary', id: record.id }, record_id: record.id, record })) }
+    }
+    return { items: registeredLayers.map(record => ({ id: record.id, name: record.name, node_type: 'layer', count: 1, scope: { origin: 'ordinary', id: record.id }, record_id: record.id, record })), total: registeredLayers.length, page: 1, page_size: 20 }
+  },
   getScenes: async () => ({ items: [], total: 4 }),
   getAssetPage: query => { calls.pages.push({ ...query }); return list(query) },
   getStats: includeStorage => { calls.statistics++; if (includeStorage) calls.storage++; return statistics() },
@@ -28,6 +42,33 @@ mock.module('../src/api/api.ts', { exports: {
   getAsset: async id => { calls.detail.push(id); return { ...asset, id, files: [] } },
   deleteAsset: async () => { calls.writes++ }, reconcileAssets: async () => { calls.writes++; return { discovered: 0 } },
 } })
+
+const treeModules = new Map()
+async function compileTree(relative) {
+  const file = new URL(relative, import.meta.url)
+  if (treeModules.has(file.href)) return treeModules.get(file.href)
+  const descriptor = parse(await readFile(file, 'utf8'), { filename: file.pathname }).descriptor
+  const script = compileScript(descriptor, { id: relative })
+  const template = compileTemplate({ source: descriptor.template.content, filename: file.pathname, id: relative, compilerOptions: { bindingMetadata: script.bindings } })
+  assert.deepEqual(template.errors, [])
+  let code = stripTypeScriptTypes(script.content, { mode: 'transform' }).replace('export default', 'const component =')
+  code += '\n' + template.code.replace('export function render', 'function render') + '\ncomponent.render = render; export default component'
+  code = stripTypeScriptTypes(code, { mode: 'transform' })
+  const imports = [...code.matchAll(/import\s+([\s\S]*?)\s+from\s+(['"])([^'"]+)\2\s*;?/g)]
+  for (const [statement, binding, , specifier] of imports) {
+    let replacement
+    if (specifier === 'vue') replacement = `import ${binding} from '${import.meta.resolve('vue')}';`
+    else if (specifier === '@lucide/vue') replacement = `const ${binding.replace(/\bas\b/g, ':')} = new Proxy({}, { get: () => ({ render: () => null }) });`
+    else if (specifier.endsWith('ManagementTreeNode.vue')) replacement = `import ${binding} from '${await compileTree('../src/components/data/ManagementTreeNode.vue')}';`
+    else if (specifier.endsWith('.vue')) replacement = `const ${binding} = { inheritAttrs: false, setup: (_props, { slots }) => () => slots.default?.() };`
+    else replacement = `import ${binding} from '${specifier.startsWith('.') ? new URL(specifier.endsWith('.ts') ? specifier : specifier + '.ts', file).href : import.meta.resolve(specifier)}';`
+    code = code.replace(statement, replacement)
+  }
+  const result = 'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
+  treeModules.set(file.href, result)
+  return result
+}
+const managementTreeModule = await compileTree('../src/components/data/ManagementTree.vue')
 
 const filename = new URL('../src/views/DataManagerView.vue', import.meta.url)
 const descriptor = parse(await readFile(filename, 'utf8')).descriptor
@@ -39,6 +80,7 @@ compiled += '\n' + template.code.replace('export function render', 'function ren
 compiled = compiled.replace(/import\s+([\s\S]*?)\s+from\s+(['"])([^'"]+)\2\s*;?/g, (_statement, binding, _quote, specifier) => {
   if (specifier === 'vue') return `import ${binding} from '${import.meta.resolve('vue')}';`
   if (specifier === '@lucide/vue') return `const ${binding.replace(/\bas\b/g, ':')} = new Proxy({}, { get: () => ({ render: () => null }) });`
+  if (specifier.endsWith('ManagementTree.vue')) return `import ${binding} from '${managementTreeModule}';`
   if (specifier.endsWith('.vue')) return `const ${binding} = { render: () => null };`
   return `import ${binding} from '${new URL(specifier + '.ts', new URL('../src/views/DataManagerView.vue', import.meta.url)).href}';`
 })
@@ -46,7 +88,7 @@ const component = (await import('data:text/javascript;base64,' + Buffer.from(com
 
 function detach(node) { if (node.parent) { const index = node.parent.children.indexOf(node); if (index >= 0) node.parent.children.splice(index, 1) } }
 const renderer = createRenderer({
-  createElement: tag => ({ tagName: tag.toUpperCase(), text: '', children: [], addEventListener() {}, removeEventListener() {}, getRootNode: () => document,
+  createElement: tag => ({ tagName: tag.toUpperCase(), text: '', children: [], style: {}, addEventListener() {}, removeEventListener() {}, getRootNode: () => document,
     get options() { return this.children.filter(node => node.tagName === 'OPTION') } }),
   createText: text => ({ text, children: [] }), createComment: () => ({ text: '', children: [] }),
   insert(node, parent, anchor) { detach(node); node.parent = parent; const index = anchor ? parent.children.indexOf(anchor) : -1; parent.children.splice(index < 0 ? parent.children.length : index, 0, node) },
@@ -58,6 +100,7 @@ const renderer = createRenderer({
 const flush = async () => { await new Promise(setImmediate); await nextTick() }
 const text = node => (node.text ?? '') + (node.children ?? []).map(text).join('')
 async function setup(t, props = {}) {
+  registeredLayers = props.layers ?? []
   const root = { children: [] }
   const app = renderer.createApp(component, { active: true, recovery: 0, revision: 0, layers: [], backend: 'online', catalogError: '', deleting: '', ...props })
   app.mount(root); t.after(() => app.unmount()); await flush()
@@ -76,37 +119,36 @@ test('scene references open the scene tab with the exact ID and show the scene c
   assert.equal(calls.writes, 0)
 })
 
-test('entering and recovery refresh current filters, page and open detail without any writes', async t => {
+test('entering and recovery preserve each tree query and open detail without writes', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const ctx = await setup(t, { active: false })
   assert.equal(calls.pages.length, 0)
   ctx.props.active = true; await flush()
-  assert.equal(calls.pages.length, 1)
   ctx.state.changeTab('assets')
   ctx.state.query = '道路'; ctx.state.kind = 'geojson'; ctx.state.status = 'active'
   await flush(); t.mock.timers.tick(250); await flush()
-  await ctx.state.setPage(3)
   await ctx.state.openDetail(asset.id)
-  const pinned = { ...calls.pages.at(-1) }, before = calls.pages.length
+  const before = calls.pages.length
   ctx.props.active = false; await flush()
   ctx.props.recovery++; ctx.props.revision++; await flush()
   assert.equal(calls.pages.length, before)
   ctx.props.active = true; await flush()
-  assert.deepEqual(calls.pages.at(-1), pinned)
-  assert.equal(ctx.state.page, 3)
+  assert.equal(calls.pages.at(-1).q, '道路')
   assert.equal(ctx.state.query, '道路')
   assert.equal(ctx.state.kind, 'geojson')
-  assert.deepEqual(calls.detail, [asset.id, asset.id])
-  ctx.props.recovery++; await flush()
-  assert.deepEqual(calls.pages.at(-1), pinned)
-  assert.equal(calls.detail.length, 3)
+  ctx.state.changeTab('records'); ctx.state.query = '图层搜索'; await flush(); t.mock.timers.tick(250); await flush()
+  ctx.state.changeTab('assets'); await flush()
+  assert.equal(ctx.state.query, '道路')
+  assert.equal(ctx.state.recordTreeQuery.q, '图层搜索')
+  assert.equal(ctx.state.assetTreeQuery.q, '道路')
+  assert.ok(calls.detail.length >= 2)
   assert.equal(calls.writes, 0)
 })
 
 test('overview shows real object and run totals and failed statistics leave asset rows visible', async t => {
   const ctx = await setup(t)
   assert.match(ctx.text(), /对象数量\s*8\s*个/)
-  assert.match(ctx.text(), /运行次数\s*3\s*次/)
+  assert.match(ctx.text(), /识别批次\s*3\s*批/)
   statistics = async () => { throw new Error('无权限：统计读取受限 · trace_id: stats') }
   ctx.state.changeTab('assets'); await flush()
   await ctx.state.refreshStats(); await flush()
@@ -117,42 +159,26 @@ test('overview shows real object and run totals and failed statistics leave asse
   statistics = async () => ({ ...overview, run_count: 9 })
   await ctx.state.refreshStats(); await flush()
   assert.equal(calls.pages.length, pages)
-  assert.match(ctx.text(), /运行次数\s*9\s*次/)
+  assert.match(ctx.text(), /识别批次\s*9\s*批/)
 })
 
-test('asset and registration empty states distinguish forbidden, failed, empty and filtered results', async t => {
+test('tree errors and empty groups remain distinct from overview failures', async t => {
   const ctx = await setup(t)
   assert.equal(ctx.state.tab, 'records')
   assert.match(ctx.text(), /图层登记\s*0.*场景\s*4.*资产目录\s*61/)
   ctx.props.catalogError = '无权限：目录读取受限'; await flush()
-  assert.match(ctx.text(), /无权限查看图层登记/)
-  assert.doesNotMatch(ctx.text(), /还没有图层登记/)
-  ctx.props.catalogError = '目录加载失败'; await flush()
-  assert.match(ctx.text(), /图层登记加载失败/)
+  assert.match(ctx.text(), /无权限：目录读取受限/)
   ctx.props.catalogError = ''; await flush()
-  assert.match(ctx.text(), /还没有图层登记/)
+  assert.match(ctx.text(), /此分组暂无匹配数据/)
   list = async () => { throw new Error('无权限：资产读取受限') }
   ctx.state.changeTab('assets'); await flush()
-  assert.match(ctx.text(), /无权限查看资产目录/)
-  assert.doesNotMatch(ctx.text(), /没有匹配的资产|还没有资产/)
-  list = async () => { throw new Error('临时失败 · trace_id: assets') }
-  await ctx.state.refresh(); await flush()
-  assert.match(ctx.text(), /资产目录加载失败/)
-  statistics = async () => ({ ...overview, asset_count: 0 })
+  assert.match(ctx.text(), /无权限：资产读取受限/)
   list = async query => ({ ...query, items: [], total: 0 })
-  await ctx.state.refresh(); await flush()
-  assert.match(ctx.text(), /还没有资产/)
-  statistics = async () => overview
-  await ctx.state.refresh(); await flush()
-  assert.match(ctx.text(), /没有匹配的资产/)
-  statistics = async () => { throw new Error('统计不可用') }
-  ctx.state.query = '不存在的资产'
-  await ctx.state.refresh(); await flush()
-  assert.match(ctx.text(), /没有匹配的资产/)
-  assert.doesNotMatch(ctx.text(), /还没有资产/)
+  await ctx.state.refreshData(); await flush()
+  assert.match(ctx.text(), /此分组暂无匹配数据/)
+  assert.doesNotMatch(ctx.text(), /无权限：资产读取受限/)
   assert.equal(calls.writes, 0)
 })
-
 
 const elements = (node, matches) => [node, ...(node.children ?? []).flatMap(child => elements(child, matches))].filter(matches)
 
@@ -175,12 +201,10 @@ test('overview keeps four metrics with storage breakdown in collapsed details an
   ctx.state.changeTab('assets'); await flush()
   const controls = elements(ctx.root, node => node.tagName === 'SELECT' || node.tagName === 'INPUT')
   for (const control of controls) {
-    assert.equal(control.parent.tagName, 'LABEL')
-    assert.ok(text(control.parent).replace(text(control), '').trim(), control['aria-label'])
+    assert.ok(control['aria-label'] || control.parent.tagName === 'LABEL')
   }
-  const scroll = elements(ctx.root, node => node.class === 'table-scroll')[0]
-  assert.equal(scroll.tabindex, '0')
-  assert.match(scroll['aria-label'], /资产目录.*横向滚动/)
+  const tree = elements(ctx.root, node => node.role === 'tree' && node['aria-label'] === '资产目录')[0]
+  assert.equal(tree['aria-multiselectable'], 'true')
   assert.equal(calls.writes, 0)
 })
 
@@ -190,7 +214,7 @@ test('overview shows zero values, grouped large counts and missing storage witho
   const cards = elements(ctx.root, node => node.class?.split(' ').includes('stat-card'))
   assert.match(text(cards[0]), /资产数量0份近 7 天新增 0 份/)
   assert.match(text(cards[1]), /1,234,567/)
-  assert.match(text(cards[2]), /运行次数0次/)
+  assert.match(text(cards[2]), /识别批次0批/)
   assert.match(text(cards[3]), /源资产容量1.0TB/)
   assert.match(ctx.text(), /显示产物暂不可用/)
   assert.equal(ctx.state.bytes(1024 ** 3), '1.0 GB')
@@ -199,17 +223,19 @@ test('overview shows zero values, grouped large counts and missing storage witho
   assert.equal(calls.writes, 0)
 })
 
-test('initial refresh is lightweight and page/filter/sort changes only request the asset list', async t => {
+test('tree pagination does not reload overview or disk statistics', async t => {
   const ctx = await setup(t)
-  assert.equal(calls.pages.length, 1)
+  assert.equal(calls.pages.length, 0)
   assert.equal(calls.statistics, 1)
   assert.equal(calls.storage, 0)
-  await ctx.state.setPage(2)
-  await ctx.state.setQuery({ q: '道路', sort: '-byte_size' })
-  assert.equal(calls.pages.length, 3)
+  ctx.state.changeTab('assets'); await flush()
+  const more = elements(ctx.root, node => node.tagName === 'BUTTON' && text(node).startsWith('继续加载'))[0]
+  assert.ok(more)
+  await more.onClick(); await flush()
+  assert.equal(calls.pages.at(-1).page, 2)
   assert.equal(calls.statistics, 1)
   assert.equal(calls.storage, 0)
-  await ctx.state.refresh()
+  await ctx.state.refreshData(); await flush()
   assert.equal(calls.statistics, 2)
   assert.equal(calls.storage, 0)
 })
@@ -286,11 +312,24 @@ test('visible upload edit and delete actions preserve their original events and 
   const layer = { id: 'layer-one', name: '测试图层', category: 'POI', type: 'geojson', url: '/data/points.geojson', builtin: false }
   const ctx = await setup(t, { layers: [layer], onAdd: () => events.push(['add']), onEdit: value => events.push(['edit', value]), onDeleteRecord: value => events.push(['delete', value]) })
   const buttons = elements(ctx.root, node => node.tagName === 'BUTTON')
-  for (const label of ['上传 / 登记数据', '编辑', '删除登记']) {
+  for (const label of ['上传 / 登记数据', '调整分类 / 编辑', '删除登记']) {
     const button = buttons.find(node => text(node).trim() === label)
     assert.ok(button, label)
     button.onClick()
   }
   assert.deepEqual(events, [['add'], ['edit', layer], ['delete', layer]])
   assert.equal(calls.writes, 0)
+})
+
+test('data trees show checkboxes only after entering batch management', async t => {
+  const ctx = await setup(t)
+  const boxes = () => elements(ctx.root, node => node.tagName === 'INPUT' && node.type === 'checkbox')
+  assert.equal(boxes().length, 0)
+  const button = elements(ctx.root, node => node.tagName === 'BUTTON' && text(node).trim() === '批量管理')[0]
+  assert.ok(button)
+  await button.onClick(); await flush()
+  assert.ok(boxes().length)
+  const finish = elements(ctx.root, node => node.tagName === 'BUTTON' && text(node).trim() === '完成批量')[0]
+  await finish.onClick(); await flush()
+  assert.equal(boxes().length, 0)
 })

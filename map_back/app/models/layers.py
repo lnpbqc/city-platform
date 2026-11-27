@@ -14,6 +14,8 @@ class Layer(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
     category: Mapped[str] = mapped_column(String(80))
+    group_id: Mapped[str | None] = mapped_column(ForeignKey('thematic_groups.id'))
+    class_id: Mapped[int | None] = mapped_column(Integer)
     type: Mapped[str] = mapped_column(String(16))
     url: Mapped[str] = mapped_column(String(2048))
     source: Mapped[str] = mapped_column(String(500), default="")
