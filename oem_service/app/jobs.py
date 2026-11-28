@@ -11,6 +11,7 @@ import numpy as np
 import rasterio
 
 from .inference import sliding_predict
+from .models import Models
 
 MODEL_VERSION = 'oem-fasterseg-8b301688'
 
@@ -19,7 +20,7 @@ class Jobs:
     def __init__(self, root, predictor):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
-        self.predictor = predictor
+        self.models = predictor if isinstance(predictor, Models) else Models(predictors={'fasterseg': predictor} if predictor is not None else {})
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.closed = threading.Event()
@@ -27,6 +28,8 @@ class Jobs:
         self.active_id = None
         for path in self.root.glob('*/job.json'):
             record = json.loads(path.read_text(encoding='utf-8'))
+            record.setdefault('model_id', 'fasterseg')
+            record.setdefault('model_version', MODEL_VERSION)
             if record.get('purge_requested'):
                 shutil.rmtree(path.parent)
                 continue
@@ -50,13 +53,13 @@ class Jobs:
         with self.lock:
             return dict(self.records[identity])
 
-    def add(self, data, key):
+    def add(self, data, key, model_id='fasterseg'):
         digest = hashlib.sha256(data).hexdigest()
         with self.lock:
             existing = next((item for item in self.records.values() if key and item['key'] == key), None)
             if existing:
-                if existing['input_sha256'] != digest:
-                    raise ValueError('幂等键已用于不同影像')
+                if existing['input_sha256'] != digest or existing.get('model_id', 'fasterseg') != model_id:
+                    raise ValueError('幂等键已用于不同影像或模型')
                 return dict(existing)
             identity = str(uuid.uuid4())
             directory = self.root / identity
@@ -64,7 +67,8 @@ class Jobs:
             (directory / 'input.tif').write_bytes(data)
             self.records[identity] = {'id': identity, 'key': key, 'input_sha256': digest,
                 'status': 'queued', 'stage': '等待推理', 'progress': 0, 'error': '',
-                'model_version': MODEL_VERSION, 'created_at': datetime.now(timezone.utc).isoformat()}
+                'model_id': model_id, 'model_version': self.models.info(model_id)['model_version'],
+                'created_at': datetime.now(timezone.utc).isoformat()}
             record = self.update(identity)
         self.wake.set()
         return record
@@ -95,8 +99,8 @@ class Jobs:
         while not self.closed.is_set():
             with self.lock:
                 record = next((dict(item) for item in self.records.values() if item['status'] == 'queued'), None)
-                if record and self.predictor is not None:
-                    self.update(record['id'], status='running', stage='分块识别')
+                if record:
+                    self.update(record['id'], status='running', stage='加载模型')
                     self.active_id = record['id']
                 else:
                     record = None
@@ -108,11 +112,15 @@ class Jobs:
             directory = self.root / identity
             cancelled = lambda: self.closed.is_set() or self.get(identity)['status'] == 'cancelled'
             try:
+                predictor = self.models.load(record['model_id'])
+                if cancelled():
+                    raise InterruptedError()
+                self.update(identity, stage='分块识别')
                 with rasterio.open(directory / 'input.tif') as source:
                     rgb = source.read([1, 2, 3]).transpose(1, 2, 0)
                     valid = source.dataset_mask() > 0
                     profile = source.profile.copy()
-                    result = sliding_predict(rgb, valid, self.predictor.logits, cancelled=cancelled,
+                    result = sliding_predict(rgb, valid, predictor.logits, cancelled=cancelled,
                         progress=lambda done, total: self.update(identity, progress=done / total))
                 if cancelled():
                     raise InterruptedError()
@@ -120,7 +128,7 @@ class Jobs:
                 profile.pop('photometric', None)
                 with rasterio.open(directory / 'classes.tif', 'w', **profile) as target:
                     target.write(result, 1)
-                manifest = {'model_version': MODEL_VERSION, 'class_ids': list(range(1, 9)), 'nodata': 0,
+                manifest = {'model_id': record['model_id'], 'model_version': record['model_version'], 'class_ids': list(range(1, 9)), 'nodata': 0,
                     'shape': list(result.shape), 'crs': str(profile['crs']), 'transform': list(profile['transform'])}
                 (directory / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
                 with zipfile.ZipFile(directory / 'artifacts.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -135,6 +143,7 @@ class Jobs:
             except Exception as error:
                 self.update(identity, status='failed', stage='识别失败', error=str(error))
             finally:
+                predictor = None
                 with self.lock:
                     self.active_id = None
                     if self.records.get(identity, {}).get('purge_requested'):

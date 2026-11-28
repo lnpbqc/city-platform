@@ -81,7 +81,7 @@ export type BookmarkInput =
   | { name: string; kind: 'point'; longitude: number; latitude: number }
   | { name: string; kind: 'scene'; state: import('../router/workspaceState').WorkspaceState }
 export type AssetReference =
-  | { type: 'oem_batch' | 'oem_publication'; id: string; name: string; task_id: string }
+  | { type: 'oem_batch' | 'oem_result' | 'oem_publication'; id: string; name: string; task_id: string }
   | { type?: 'layer'; id: string; name: string }
   | { type: 'scene' | 'run'; id: string; name: string; version: number; asset_version: string }
 export interface AssetRecord {
@@ -89,6 +89,7 @@ export interface AssetRecord {
   oem_task_id?: string | null
   oem_task_name?: string | null
   oem_batch_id?: string | null
+  oem_result_id?: string | null
   oem_role?: string | null
   render?: RenderDescriptor | null
   id: string

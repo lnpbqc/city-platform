@@ -29,6 +29,7 @@ class Asset(Base):
     oem_task_id: Mapped[str | None] = mapped_column(String(36), index=True)
     oem_task_name: Mapped[str | None] = mapped_column(String(120))
     oem_batch_id: Mapped[str | None] = mapped_column(String(36))
+    oem_result_id: Mapped[str | None] = mapped_column(String(36))
     oem_role: Mapped[str | None] = mapped_column(String(24))
 
 

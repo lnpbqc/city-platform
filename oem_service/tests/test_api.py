@@ -52,6 +52,79 @@ def test_auth_idempotency_and_georeferenced_artifacts(tmp_path):
                 assert np.all(source.read(1) == 8)
 
 
+def test_model_choice_is_bound_to_jobs_and_idempotency(tmp_path):
+    from app.models import Models
+
+    models = Models(predictors={'fasterseg': Predictor(), 'sparsemask': Predictor()})
+    with TestClient(create_app(tmp_path, token='', models=models)) as client:
+        assert all(row['available'] for row in client.get('/v1/models').json())
+        first = client.post('/v1/jobs', headers={'Idempotency-Key': 'same'},
+            files={'image': ('input.tif', image())}, data={'model_id': 'sparsemask'})
+        assert first.status_code == 202
+        assert first.json()['model_id'] == 'sparsemask'
+        assert 'sparsemask' in first.json()['model_version']
+        repeat = client.post('/v1/jobs', headers={'Idempotency-Key': 'same'},
+            files={'image': ('input.tif', image())}, data={'model_id': 'sparsemask'})
+        assert repeat.json()['id'] == first.json()['id']
+        conflict = client.post('/v1/jobs', headers={'Idempotency-Key': 'same'},
+            files={'image': ('input.tif', image())}, data={'model_id': 'fasterseg'})
+        assert conflict.status_code == 409
+        identity = first.json()['id']
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            record = client.get('/v1/jobs/' + identity).json()
+            if record['status'] in ('succeeded', 'failed'):
+                break
+            time.sleep(.02)
+        assert record['status'] == 'succeeded', record
+        with zipfile.ZipFile(io.BytesIO(client.get('/v1/jobs/' + identity + '/artifacts').content)) as archive:
+            import json
+            manifest = json.loads(archive.read('manifest.json'))
+        assert manifest['model_id'] == 'sparsemask'
+        assert manifest['model_version'] == record['model_version']
+
+
+def test_unavailable_model_never_falls_back_to_another_model(tmp_path):
+    from app.models import Models
+
+    models = Models(tmp_path / 'missing', predictors={'fasterseg': Predictor()})
+    with TestClient(create_app(tmp_path / 'jobs', token='', models=models)) as client:
+        catalog = {row['id']: row for row in client.get('/v1/models').json()}
+        assert catalog['fasterseg']['available'] is True
+        assert catalog['sparsemask']['available'] is False
+        assert catalog['sparsemask']['error']
+        assert client.get('/health').json()['ready'] is True
+        response = client.post('/v1/jobs', files={'image': ('input.tif', image())}, data={'model_id': 'sparsemask'})
+        assert response.status_code == 503
+        assert client.post('/v1/jobs', files={'image': ('input.tif', image())}, data={'model_id': 'unknown'}).status_code == 422
+
+
+def test_switching_jobs_releases_previous_predictor_before_loading_the_next(tmp_path, monkeypatch):
+    import hashlib
+    import weakref
+    from app.models import MODEL_SPECS, Models
+    path = tmp_path / 'test.weights'
+    path.write_bytes(b'weights')
+    previous = []
+    def factory(*args):
+        assert not previous or previous[-1]() is None, 'only one predictor may remain resident'
+        model = Predictor()
+        previous.append(weakref.ref(model))
+        return model
+    for spec in MODEL_SPECS.values():
+        monkeypatch.setitem(spec, 'files', [('test.weights', hashlib.sha256(b'weights').hexdigest())])
+        monkeypatch.setitem(spec, 'factory', factory)
+    with TestClient(create_app(tmp_path / 'jobs', token='', models=Models(tmp_path))) as client:
+        for model in ('fasterseg', 'sparsemask'):
+            record = client.post('/v1/jobs', files={'image': ('input.tif', image())}, data={'model_id': model}).json()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                record = client.get('/v1/jobs/' + record['id']).json()
+                if record['status'] in ('succeeded', 'failed'): break
+                time.sleep(.02)
+            assert record['status'] == 'succeeded', record
+
+
 def test_restart_marks_inflight_failed_and_preserves_queued(tmp_path):
     import json
     job = tmp_path / 'old'

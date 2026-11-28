@@ -291,7 +291,7 @@ cd "$CITY_REPO/oem_service"
 nvidia-smi
 uv sync --python 3.11 --locked --no-dev --no-install-package torch --inexact
 uv pip install "torch==2.7.1+cu128" --index-url https://download.pytorch.org/whl/cu128
-uv run --no-sync python scripts/download_models.py
+uv run --no-sync python scripts/download_models.py --model all
 uv run --no-sync python -c "import torch; assert torch.cuda.is_available(); print(torch.__version__, torch.cuda.get_device_name(0))"
 ```
 
@@ -302,7 +302,7 @@ uv run --no-sync python -c "import torch; assert torch.cuda.is_available(); prin
 ```bash
 cd "$CITY_REPO/oem_service"
 uv sync --python 3.11 --locked --no-dev
-uv run --no-sync python scripts/download_models.py
+uv run --no-sync python scripts/download_models.py --model all
 ```
 
 **配置连接：** 首次创建配置，已有文件保留。
@@ -806,7 +806,7 @@ cd "$CITY_REPO/oem_service"
 nvidia-smi
 uv sync --python 3.11 --locked --no-dev --no-install-package torch --inexact
 uv pip install "torch==2.7.1+cu128" --index-url https://download.pytorch.org/whl/cu128
-uv run --no-sync python scripts/download_models.py
+uv run --no-sync python scripts/download_models.py --model all
 ```
 
 <details>
@@ -815,7 +815,7 @@ uv run --no-sync python scripts/download_models.py
 ```bash
 cd "$CITY_REPO/oem_service"
 uv sync --python 3.11 --locked --no-dev
-uv run --no-sync python scripts/download_models.py
+uv run --no-sync python scripts/download_models.py --model all
 ```
 
 OEM `.env` 设置 `OEM_DEVICE=cpu`。
@@ -898,7 +898,7 @@ curl -fsS http://127.0.0.1:18744/health
 curl -fsS http://127.0.0.1:18745/health
 ```
 
-主后端与切片为 `status=ok`；OEM 为 `ready=true`、`job_purge=true`，GPU 的 `device=cuda:0`。刷新网页检查地图和一次识别发布。
+主后端与切片为 `status=ok`；OEM 为 `ready=true`、`job_purge=true`，`models` 中两种模型均为 `available=true`，GPU 的 `device=cuda:0`。刷新网页检查地图和一次识别发布。
 
 </details>
 

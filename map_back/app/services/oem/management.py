@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.cruds.transactions import reserve_writer
 from app.database import SessionLocal
 from app.errors import ApiProblem
-from app.models import Asset, Layer, OemBatch, OemOperation, OemPublication, OemTask, ThematicGroup
+from app.models import Asset, Layer, OemBatch, OemResult, OemOperation, OemPublication, OemTask, ThematicGroup
 from app.services.assets import delete_asset, references
 from .publication import ensure_task_idle, write_publication
 
@@ -30,8 +30,11 @@ def target(session, kind, identity):
 def preview(session, kind, identity):
     task, group, batches = target(session, kind, identity)
     batch_ids = {batch.id for batch in batches}
+    results = list(session.scalars(select(OemResult).where(OemResult.batch_id.in_(batch_ids))))
+    result_ids = {result.id for result in results}
     layers = list(session.scalars(select(Layer).where(Layer.group_id == group.id))) if group else []
     assets = {identity for batch in batches for identity in (batch.input_asset_id, batch.result_asset_id, batch.original_asset_id) if identity}
+    assets.update(identity for result in results for identity in (result.input_asset_id, result.result_asset_id) if identity)
     if kind == 'tasks':
         assets.update(session.scalars(select(Asset.id).where(Asset.oem_task_id == task.id)))
     own_layers = {layer.id for layer in layers} if kind == 'tasks' else set()
@@ -48,11 +51,13 @@ def preview(session, kind, identity):
                 continue
             if kind == 'batches' and link.get('type') == 'oem_batch' and link['id'] in batch_ids:
                 continue
+            if link.get('type') == 'oem_result' and link['id'] in result_ids:
+                continue
             links.append(link)
         row = {'id': asset.id, 'name': asset.name, 'references': links}
         (retained if links or asset.protected else cleanup).append(row)
     result = {'kind': kind, 'id': identity, 'task_id': task.id, 'name': task.name,
-        'batch_count': len([batch for batch in batches if not batch.deleted_at]),
+        'batch_count': len([batch for batch in batches if not batch.deleted_at]), 'result_count': len(results),
         'layer_count': len(layers) if kind == 'tasks' else 0,
         'group_version': group.version if group else 0, 'cleanup_assets': cleanup, 'retained_assets': retained,
         'published': bool(group and any(batch.id in group.document.get('batches', []) for batch in batches)),
@@ -96,7 +101,14 @@ def retry(session, record):
         raise ApiProblem(409, 'OEM_OPERATION_STATE', '仅失败或清理未完成的操作可以重试')
     ensure_task_idle(session, record.task_id)
     if not record.document.get('committed'):
-        current = preview(session, record.kind, record.target_id)
+        if record.kind == 'result_choice':
+            from .results import choice_preview
+            batch = session.get(OemBatch, record.target_id)
+            if batch is None or batch.deleted_at:
+                raise ApiProblem(404, 'OEM_NOT_FOUND', '批次已不存在')
+            current = choice_preview(session, batch, record.document['keep_result_id'])
+        else:
+            current = preview(session, record.kind, record.target_id)
         if current['preview_token'] != record.document['preview']['preview_token']:
             raise ApiProblem(409, 'OEM_DELETE_CHANGED', '操作失败后任务内容已变化，请重新确认删除范围')
     record.status, record.stage, record.error = 'queued', '等待重试', ''
@@ -126,11 +138,22 @@ def remember_late_remote(task_id, batch_id, remote_id):
 
 def perform(identity):
     with SessionLocal() as session:
+        if session.get(OemOperation, identity).kind == 'result_choice':
+            from .results import perform_choice
+            session.close()
+            return perform_choice(identity)
+    with SessionLocal() as session:
         record = session.get(OemOperation, identity)
         if not record.document.get('committed'):
             reserve_writer(session)
             task, group, batches = target(session, record.kind, record.target_id)
             remote_ids = [batch.remote_id for batch in batches if batch.remote_id]
+            results = list(session.scalars(select(OemResult).where(OemResult.batch_id.in_([batch.id for batch in batches]))))
+            remote_ids.extend(result.remote_id for result in results if result.remote_id)
+            for result in results:
+                if result.status in ('queued', 'running'):
+                    result.status, result.stage = 'cancelled', '删除操作已取消识别'
+                    result.attempt += 1
             for batch in batches:
                 if batch.status in ('queued', 'running'):
                     batch.status, batch.stage = 'cancelled', '删除操作已取消识别'
@@ -143,6 +166,9 @@ def perform(identity):
         record = session.get(OemOperation, identity)
         if not record.document.get('committed'):
             task, group, batches = target(session, record.kind, record.target_id)
+            results = list(session.scalars(select(OemResult).where(OemResult.batch_id.in_([batch.id for batch in batches]))))
+            for result in results:
+                result.deleted_at = datetime.now(timezone.utc)
             asset_ids = {row['id'] for key in ('cleanup_assets', 'retained_assets') for row in record.document['preview'][key]}
             if record.kind == 'tasks':
                 if group:
@@ -161,15 +187,20 @@ def perform(identity):
                 batch = batches[0]
                 if group and batch.id in group.document.get('batches', []):
                     # The stored list is publication order, not batch creation order.
-                    remaining = [session.get(OemBatch, bid) for bid in group.document['batches'] if bid != batch.id]
+                    remaining = [entry for entry in group.document['contributions'] if entry['batch_id'] != batch.id]
                     write_publication(session, group, remaining, request={'withdraw_batch': batch.id})
                 if session.scalar(select(OemPublication.id).where(OemPublication.batch_id == batch.id).limit(1)):
                     batch.deleted_at = datetime.now(timezone.utc)
                 else:
                     session.delete(batch)
-            record.document = {**record.document, 'committed': True, 'cleanup_pending': sorted(asset_ids)}
+            record.document = {**record.document, 'committed': True, 'discard_result_ids': [result.id for result in results],
+                               'cleanup_pending': sorted(asset_ids)}
             record.stage = '成果已更新，清理无引用数据'
             session.commit()
+    cleanup(identity)
+
+
+def cleanup(identity):
     errors = []
     with SessionLocal() as session:
         record = session.get(OemOperation, identity)
@@ -178,9 +209,17 @@ def perform(identity):
     for asset_id in pending:
         with SessionLocal() as session:
             asset = session.get(Asset, asset_id)
-            if asset is None or references(session, asset_id) or asset.protected:
+            operation = session.get(OemOperation, identity)
+            discarded = operation.document.get('discard_result_ids', [])
+            links = references(session, asset_id) if asset else []
+            links = [link for link in links if not (link.get('type') == 'oem_result' and link['id'] in discarded)]
+            if asset is None or links or asset.protected:
                 continue
             try:
+                if discarded:
+                    for result in session.scalars(select(OemResult).where(OemResult.id.in_(discarded), OemResult.result_asset_id == asset_id)):
+                        result.result_asset_id = None
+                    session.commit()
                 delete_asset(session, asset_id)
             except Exception:
                 errors.append('部分本地文件清理失败，可重试')

@@ -5,35 +5,29 @@ from pathlib import Path
 
 import rasterio
 import torch
-from fastapi import Depends, FastAPI, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from rasterio.io import MemoryFile
 
-from .inference import FasterSeg
 from .jobs import Jobs, MODEL_VERSION
+from .models import Models
 
 
-def create_app(storage=None, predictor=None, token=None):
+def create_app(storage=None, predictor=None, token=None, models=None):
     token = os.environ.get('OEM_SERVICE_TOKEN', '') if token is None else token
     root = Path(storage or os.environ.get('OEM_STORAGE', 'storage'))
-    error = ''
-
     @asynccontextmanager
     async def lifespan(app):
-        nonlocal predictor, error
-        if predictor is None:
-            try:
-                models = Path(os.environ.get('OEM_MODEL_DIR', 'models'))
-                device = os.environ.get('OEM_DEVICE', 'cpu')
-                torch.set_num_threads(int(os.environ.get('OEM_CPU_THREADS', '4')))
-                predictor = FasterSeg(models / 'arch_1.pt', models / 'weights1.pt', device)
-            except Exception as failure:
-                error = str(failure)
-        app.state.jobs = Jobs(root, predictor)
+        nonlocal models
+        torch.set_num_threads(int(os.environ.get('OEM_CPU_THREADS', '4')))
+        if models is None:
+            models = Models(os.environ.get('OEM_MODEL_DIR', 'models'), os.environ.get('OEM_DEVICE', 'cpu'),
+                            predictors={'fasterseg': predictor} if predictor is not None else None)
+        app.state.jobs = Jobs(root, models)
         yield
         app.state.jobs.close()
 
-    app = FastAPI(title='OEM FasterSeg 推理服务', lifespan=lifespan)
+    app = FastAPI(title='OEM 遥感解译推理服务', lifespan=lifespan)
 
     def authorize(authorization: str = Header(default='')):
         if token and not hmac.compare_digest(authorization, 'Bearer ' + token):
@@ -47,13 +41,24 @@ def create_app(storage=None, predictor=None, token=None):
 
     @app.get('/health')
     def health():
-        return {'ready': predictor is not None, 'model_version': MODEL_VERSION,
-                'device': str(getattr(predictor, 'device', 'cpu')), 'error': error, 'job_purge': True}
+        available = any(item['available'] for item in models.list())
+        return {'ready': available, 'model_version': MODEL_VERSION, 'models': models.list(),
+                'device': str(models.device), 'error': '' if available else '没有可用模型', 'job_purge': True}
+
+    @app.get('/v1/models', dependencies=[Depends(authorize)])
+    def model_list():
+        return models.list()
 
     @app.post('/v1/jobs', status_code=202, dependencies=[Depends(authorize)])
-    def submit(image: UploadFile, idempotency_key: str | None = Header(default=None)):
-        if predictor is None:
-            raise HTTPException(503, '模型未就绪：' + error)
+    def submit(image: UploadFile, model_id: str = Form(default='fasterseg'),
+               model_version: str | None = Form(default=None), idempotency_key: str | None = Header(default=None)):
+        info = models.info(model_id)
+        if info is None:
+            raise HTTPException(422, '未知识别模型')
+        if not info['available']:
+            raise HTTPException(503, info['error'])
+        if model_version is not None and model_version != info['model_version']:
+            raise HTTPException(409, '模型版本已变化，请重新选择后识别')
         # Input is a georeferenced RGB TIFF prepared by the main backend.
         data = image.file.read(256_000_001)
         if len(data) > 256_000_000:
@@ -67,7 +72,7 @@ def create_app(storage=None, predictor=None, token=None):
         except (rasterio.errors.RasterioError, ValueError) as failure:
             raise HTTPException(422, str(failure)) from failure
         try:
-            return app.state.jobs.add(data, idempotency_key)
+            return app.state.jobs.add(data, idempotency_key, model_id)
         except ValueError as failure:
             raise HTTPException(409, str(failure)) from failure
 

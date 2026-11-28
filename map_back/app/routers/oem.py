@@ -1,21 +1,20 @@
 from uuid import uuid4
 import hashlib
 
-import httpx
 from fastapi import APIRouter, Form, Header, Query, UploadFile
 from fastapi.responses import Response
 from sqlalchemy import select
 
 from app.cruds.transactions import reserve_writer
 from app.errors import ApiProblem
-from app.models import OemBatch, OemPublication, OemTask, ThematicGroup, OemOperation
+from app.models import OemBatch, OemResult, OemPublication, OemTask, ThematicGroup, OemOperation
 from app.routers.dependencies import SessionDep
-from app.schemas.oem import NameInput, PublishInput, ImagePlacement
+from app.schemas.oem import NameInput, PublishInput, ImagePlacement, ResultInput, ResultChoiceInput
 from app.services.oem.assets import CLASSES, provenance
 from app.services.oem.capture import prepare_image
 from app.services.oem.comparison import describe, render_tile
 from app.services.oem.publication import group_output, publish, ensure_task_idle
-from app.services.oem.worker import oem_queue, service_config
+from app.services.oem.worker import service_config
 
 router = APIRouter(prefix='/api/oem', tags=['oem'])
 
@@ -101,7 +100,7 @@ def delete_oem(kind: str, identity: str, body: dict, session: SessionDep,
 
 def require(session, model, identity):
     record = session.get(model, identity)
-    if record is None or (model is OemBatch and record.deleted_at is not None):
+    if record is None or (model in (OemBatch, OemResult) and record.deleted_at is not None):
         raise ApiProblem(404, 'OEM_NOT_FOUND', '任务、批次或区域组不存在')
     return record
 
@@ -111,11 +110,69 @@ def task_output(record):
 
 
 def batch_output(session, record):
+    from app.services.oem.results import active, output
+    running = active(session, record.id)
+    results = session.scalars(select(OemResult).where(OemResult.batch_id == record.id, OemResult.deleted_at.is_(None))
+        .order_by(OemResult.created_at.desc(), OemResult.id.desc()))
     publications = session.scalars(select(OemPublication).where(OemPublication.batch_id == record.id))
     return {'id': record.id, 'task_id': record.task_id, 'status': record.status, 'stage': record.stage,
         'progress': record.progress, 'error': record.error, 'input_asset_id': record.input_asset_id,
         'result_asset_id': record.result_asset_id, 'original_asset_id': record.original_asset_id, 'created_at': record.created_at,
-        'published_groups': [row.group_id for row in publications], **record.document}
+        'published_groups': [row.group_id for row in publications], **record.document,
+        'current_result_id': record.current_result_id, 'pending_result_id': record.pending_result_id,
+        'active_result_id': running.id if running else None, 'results': [output(row) for row in results]}
+
+
+@router.get('/models')
+def models():
+    from app.services.oem.results import model_catalog
+    return model_catalog()
+
+
+@router.get('/batches/{identity}/results')
+def batch_results(identity: str, session: SessionDep):
+    from app.services.oem.results import output
+    require(session, OemBatch, identity)
+    return [output(row) for row in session.scalars(select(OemResult).where(OemResult.batch_id == identity,
+        OemResult.deleted_at.is_(None)).order_by(OemResult.created_at.desc(), OemResult.id.desc()))]
+
+
+@router.post('/batches/{identity}/results', status_code=201)
+def create_result(identity: str, body: ResultInput, session: SessionDep,
+                  idempotency_key: str | None = Header(default=None, min_length=1, max_length=200)):
+    from app.services.oem.results import create, output
+    return output(create(session, require(session, OemBatch, identity), body.model_id, idempotency_key))
+
+
+@router.get('/results/{identity}')
+def get_result(identity: str, session: SessionDep):
+    from app.services.oem.results import output
+    record = require(session, OemResult, identity)
+    require(session, OemBatch, record.batch_id)
+    return output(record)
+
+
+@router.post('/results/{identity}/{verb}')
+def result_action(identity: str, verb: str, session: SessionDep):
+    from app.services.oem.results import action, output
+    if verb not in ('cancel', 'retry'):
+        raise ApiProblem(404, 'NOT_FOUND', '不支持此识别操作')
+    record = require(session, OemResult, identity)
+    require(session, OemBatch, record.batch_id)
+    return output(action(session, record, verb))
+
+
+@router.post('/batches/{identity}/result-choice-preview')
+def result_choice_preview(identity: str, body: ResultChoiceInput, session: SessionDep):
+    from app.services.oem.results import choice_preview
+    return choice_preview(session, require(session, OemBatch, identity), body.keep_result_id)
+
+
+@router.post('/batches/{identity}/result-choice', status_code=202)
+def result_choice(identity: str, body: ResultChoiceInput, session: SessionDep,
+                  idempotency_key: str | None = Header(default=None, min_length=1, max_length=200)):
+    from app.services.oem.results import choose
+    return choose(session, require(session, OemBatch, identity), body.keep_result_id, body.preview_token, idempotency_key)
 
 
 @router.get('/status')
@@ -206,6 +263,8 @@ def image_batch(session, identity):
     if not record.original_asset_id or record.status not in ('positioning', 'prepared'):
         raise ApiProblem(409, 'OEM_PLACEMENT_STATE', '仅未提交识别的上传影像可以调整位置')
     ensure_task_idle(session, record.task_id)
+    if session.scalar(select(OemResult.id).where(OemResult.batch_id == record.id).limit(1)):
+        raise ApiProblem(409, 'OEM_INPUT_FROZEN', '此影像已有识别记录，重新定位请添加新范围')
     return record
 
 
@@ -249,24 +308,23 @@ def action(identity: str, action: str, session: SessionDep):
     reserve_writer(session)
     record = require(session, OemBatch, identity)
     ensure_task_idle(session, record.task_id)
+    from app.services.oem import results
+    running = results.active(session, identity)
     if action == 'cancel':
-        if record.status in ('prepared', 'queued', 'running'):
+        if running:
+            results.action(session, running, 'cancel')
+        elif record.status == 'prepared':
             record.status, record.stage = 'cancelled', '已取消'
             session.commit()
-            url, headers = service_config()
-            if url and record.remote_id:
-                try:
-                    httpx.delete(url + '/v1/jobs/' + record.remote_id, headers=headers, timeout=5)
-                except httpx.HTTPError:
-                    pass
     elif action == 'submit' and record.status in ('queued', 'running', 'succeeded'):
         pass
     elif (action == 'submit' and record.status == 'prepared') or (action == 'retry' and record.status in ('failed', 'cancelled')):
-        record.status, record.stage, record.progress, record.error = 'queued', '等待推理服务', 0, ''
-        record.remote_id = None
-        record.attempt += 1
-        session.commit()
-        oem_queue.wake.set()
+        failed = session.scalar(select(OemResult).where(OemResult.batch_id == identity, OemResult.deleted_at.is_(None),
+            OemResult.status.in_(('failed', 'cancelled'))).order_by(OemResult.created_at.desc(), OemResult.id.desc()).limit(1))
+        if action == 'retry' and failed:
+            results.action(session, failed, 'retry')
+        else:
+            results.create(session, record)
     else:
         raise ApiProblem(409, 'OEM_STATE_CONFLICT', '当前批次状态不允许此操作')
     return batch_output(session, record)
@@ -313,12 +371,12 @@ def rename_group(identity: str, body: NameInput, session: SessionDep):
 
 
 @router.get('/comparison')
-def comparison(session: SessionDep, batch_id: str | None = None, group_id: str | None = None, version: int | None = None):
-    return describe(session, batch_id, group_id, version)
+def comparison(session: SessionDep, batch_id: str | None = None, group_id: str | None = None, version: int | None = None, result_id: str | None = None):
+    return describe(session, batch_id, group_id, version, result_id)
 
 
 @router.get('/tiles/{kind}/{z}/{x}/{y}.png')
 def tile(kind: str, z: int, x: int, y: int, session: SessionDep, batch_id: str | None = None,
-         group_id: str | None = None, version: int | None = None):
-    return Response(render_tile(session, kind, z, x, y, batch_id, group_id, version), media_type='image/png',
+         group_id: str | None = None, version: int | None = None, result_id: str | None = None):
+    return Response(render_tile(session, kind, z, x, y, batch_id, group_id, version, result_id), media_type='image/png',
                     headers={'Cache-Control': 'private, max-age=3600' if version else 'no-cache'})

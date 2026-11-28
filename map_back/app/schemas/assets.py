@@ -85,7 +85,7 @@ class RunAssetReferenceInfo(SceneAssetReferenceInfo):
 
 
 class OemAssetReferenceInfo(AssetReference):
-    type: Literal['oem_batch', 'oem_publication']
+    type: Literal['oem_batch', 'oem_result', 'oem_publication']
     task_id: str
 
 
@@ -94,6 +94,7 @@ class AssetOutput(BaseModel):
     oem_task_id: str | None = None
     oem_task_name: str | None = None
     oem_batch_id: str | None = None
+    oem_result_id: str | None = None
     oem_role: str | None = None
     display_summary: dict[str, int] | None = None
     render: dict | None = None

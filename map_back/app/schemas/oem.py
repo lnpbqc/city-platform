@@ -15,12 +15,24 @@ class PublishInput(BaseModel):
     group_id: str | None = None
     name: Name | None = None
     expected_version: int = Field(ge=0)
+    result_id: str | None = None
 
     @model_validator(mode='after')
     def target(self):
         if self.group_id and self.name:
             raise ValueError('发布目标由任务确定，不能同时指定目标组和名称')
         return self
+
+
+class ResultInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    model_id: Literal['fasterseg', 'sparsemask'] = 'fasterseg'
+
+
+class ResultChoiceInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    keep_result_id: str = Field(min_length=1, max_length=36)
+    preview_token: str | None = None
 
 
 class ControlPoint(BaseModel):

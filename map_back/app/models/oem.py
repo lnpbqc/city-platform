@@ -21,6 +21,8 @@ class OemBatch(Base):
     input_asset_id: Mapped[str] = mapped_column(ForeignKey('assets.id'))
     result_asset_id: Mapped[str | None] = mapped_column(ForeignKey('assets.id'))
     original_asset_id: Mapped[str | None] = mapped_column(ForeignKey('assets.id'))
+    current_result_id: Mapped[str | None] = mapped_column(String(36))
+    pending_result_id: Mapped[str | None] = mapped_column(String(36))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
     status: Mapped[str] = mapped_column(String(16), default='prepared')
     stage: Mapped[str] = mapped_column(String(100), default='影像已准备')
@@ -29,6 +31,27 @@ class OemBatch(Base):
     document: Mapped[dict] = mapped_column(JSON)
     remote_id: Mapped[str | None] = mapped_column(String(36))
     attempt: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class OemResult(Base):
+    __tablename__ = 'oem_results'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    batch_id: Mapped[str] = mapped_column(ForeignKey('oem_batches.id', ondelete='CASCADE'), index=True)
+    input_asset_id: Mapped[str] = mapped_column(ForeignKey('assets.id'))
+    result_asset_id: Mapped[str | None] = mapped_column(ForeignKey('assets.id'))
+    model_id: Mapped[str] = mapped_column(String(32))
+    model_version: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(16), default='queued')
+    stage: Mapped[str] = mapped_column(String(100), default='等待推理服务')
+    progress: Mapped[float] = mapped_column(default=0.)
+    error: Mapped[str] = mapped_column(Text, default='')
+    remote_id: Mapped[str | None] = mapped_column(String(36))
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    submission_key: Mapped[str] = mapped_column(String(200))
+    request_key: Mapped[str | None] = mapped_column(String(200), unique=True)
+    document: Mapped[dict] = mapped_column(JSON, default=dict)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 

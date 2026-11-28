@@ -135,6 +135,10 @@ def children(session, kind, parent, filters, page, page_size):
         if kind == 'assets' and record.oem_batch_id:
             batch = session.get(OemBatch, record.oem_batch_id)
             historical = historical or batch is None or batch.deleted_at is not None
+        if kind == 'assets' and record.oem_result_id:
+            from app.models import OemResult
+            result = session.get(OemResult, record.oem_result_id)
+            historical = historical or result is None or result.deleted_at is not None
         nodes.append({'id': node_id(child_scope), 'name': record.name or record.original_name or record.id,
             'node_type': 'layer' if kind == 'layers' else 'asset', 'count': 1, 'scope': child_scope,
             'record_id': record.id, 'record': data, 'historical': historical})

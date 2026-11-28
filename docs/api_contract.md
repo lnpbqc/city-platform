@@ -156,18 +156,29 @@ GeoJSON 对象 ID 由资产 ID、版本和原始 Feature 序号生成 UUID5；�
 | --- | --- |
 | `GET/POST /api/oem/tasks` | 分页任务列表／创建任意名称任务 |
 | `GET/PATCH /api/oem/tasks/{id}` | 详情／改名 |
+| `GET /api/oem/models` | FasterSeg／SparseMask 的模型 ID、版本、可用状态与原因；available=null 表示服务未连接，允许先排队 |
 | `GET/POST /api/oem/tasks/{id}/batches` | 批次列表／multipart manifest 与 files 提取影像，返回 prepared |
 | `GET /api/oem/batches/{id}` | 状态、阶段、进度、来源、定位信息和结果资产 |
+| `GET/POST /api/oem/batches/{id}/results` | 列出识别记录／传 model_id 新增识别，复用本批原图；支持 Idempotency-Key |
+| `GET /api/oem/results/{id}`、`POST /api/oem/results/{id}/{cancel或retry}` | 独立识别状态、模型版本和分类资产／取消或重试 |
+| `POST /api/oem/batches/{id}/result-choice-preview` | 传 keep_result_id，返回新旧结果、清理与保留资产、will_publish 和 preview_token |
+| `POST /api/oem/batches/{id}/result-choice` | 传 keep_result_id、preview_token 和幂等键，返回 202 持久操作；确认后保留所选结果并清理另一份 |
 | `POST /api/oem/batches/{id}/submit` | 明确提交后进入 queued；重复提交返回同一批次 |
 | `POST /api/oem/batches/{id}/cancel`、`retry` | 取消／对失败或取消批次重试 |
-| `POST /api/oem/batches/{id}/publish` | 由批次所属任务决定成果组，携带 `expected_version`；拒绝跨任务 group_id；重复发布不创建额外图层 |
+| `POST /api/oem/batches/{id}/publish` | 由批次所属任务决定成果组，携带 expected_version 和可选 result_id（默认当前保留结果）；拒绝跨任务发布 |
 | `GET /api/oem/groups`、`GET/PATCH /api/oem/groups/{id}` | 唯一任务归属、八类图层、面积占比／同步任务与活动分组改名 |
-| `GET /api/oem/comparison` | batch_id 或 group_id+version，返回固定原图和分类瓦片 URL |
+| `GET /api/oem/comparison` | batch_id+可选 result_id 或 group_id+version；批次原图 URL 只绑定批次及 placement_revision，分类 URL 固定 result_id，整体 URL 固定发布版本 |
 | `GET /api/oem/tiles/{original或result}/{z}/{x}/{y}.png` | 透明 PNG 瓦片，原图与分类采用相同覆盖顺序 |
 
 准备影像及发布支持 1–200 字符 `Idempotency-Key`，同键不同内容返回 409。发布预期版本不匹配返回 409，刷新区域组后重试。批次处理与发布分开：识别成功不自动改变地图。
 
-资产类型新增 raster，来源新增 generated；栅格不作为普通 GeoJSON 图层登记，分类面沿用现有资产、索引和地图图层流程。资产返回 `origin/oem_task_id/oem_task_name/oem_batch_id/oem_role`，图层返回 `origin/task_id/group_id/class_id`，归属不按名称或 generated 推断。统计兼容字段 run_count 统计已进入识别流程且未删除的批次，排除 positioning/prepared。
+批次返回 current_result_id、pending_result_id、active_result_id 和 results；结果独立保存 model_id/model_version、状态、分类资产及统计。同批次最多一个运行作业，待取舍时禁止新识别。旧 submit/cancel/retry 接口保留，首次旧请求默认 FasterSeg。
+
+批次原图瓦片只读取保存的输入影像及其有效掩膜，不依赖某次分类结果；切换识别记录不改变原图 URL。三栏对比复用现有 comparison 接口，分别绑定当前保留和待取舍的结果，无新增业务接口或数据库迁移。
+
+确认保留新结果时，已发布批次替换本批贡献并按最新发布顺序合并，成功后统一切换八类、统计和整体对比；未发布批次只保留结果。发布失败保留旧地图和新旧结果，清理失败可重试。历史成果以 contributions 固定批次、结果、原图及分类资产，不随当前结果切换。
+
+资产类型新增 raster，来源新增 generated；栅格不作为普通 GeoJSON 图层登记，分类面沿用现有资产、索引和地图图层流程。资产返回 `origin/oem_task_id/oem_task_name/oem_batch_id/oem_result_id/oem_role`，图层返回 `origin/task_id/group_id/class_id`，归属不按名称或 generated 推断。统计兼容字段 run_count 统计已进入识别流程且未删除的批次，排除 positioning/prepared。
 
 | 管理与上传接口 | 行为 |
 | --- | --- |
@@ -187,9 +198,11 @@ GeoJSON 对象 ID 由资产 ID、版本和原始 Feature 序号生成 UUID5；�
 
 树筛选支持 q、type、status、source_kind、source、task_id、from/to 和 sort。展开与分页不限制父节点操作范围；资产一份一叶，版本留在详情。OEM 单类图层只允许地图状态操作，普通登记编辑/删除接口返回 409。
 
-删除已发布批次按当前成果记录的原发布顺序重建，成功后统一切换八类、统计与整体对比；空集合清空活动图层。场景与有效历史发布引用保护资产，引用类型包含 oem_batch/oem_publication。删除任务不删除场景或收藏。晚到推理结果只进入清理，不重新登记。
+删除已发布批次按当前成果记录的原发布顺序重建，成功后统一切换八类、统计与整体对比；空集合清空活动图层。场景与有效历史发布引用保护资产，引用类型包含 oem_batch/oem_result/oem_publication。删除任务不删除场景或收藏。晚到推理结果只进入清理，不重新登记。
 
 推理服务 `DELETE /v1/jobs/{id}` 保持取消语义；加 `?purge=true` 请求清理。运行中返回 pending，释放文件后清理，完成返回 `purged:true`；404 视为已清理。`GET /health` 返回 `job_purge:true` 表示支持清理协议。
+
+推理服务 `GET /v1/models` 返回各模型可用状态；`POST /v1/jobs` 接收 image、model_id（默认 fasterseg）及可选 model_version。作业和产物均携带实际模型 ID/版本，幂等键不能跨模型复用；健康接口同时返回 models。两种模型共用单任务队列，按需切换，不自动替换用户选择的模型。
 
 独立服务地址和令牌通过主后端环境配置，跨机器无需共享磁盘；服务契约和状态恢复见 [OEM 服务说明](../oem_service/README.md)。
 

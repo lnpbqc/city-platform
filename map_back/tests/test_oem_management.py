@@ -1,5 +1,6 @@
 import time
 import httpx
+import pytest
 
 from test_oem import prepare, success
 
@@ -80,20 +81,73 @@ def test_delete_task_cleans_unreferenced_files_but_keeps_scene_assets(client):
 
 def test_failed_withdrawal_preserves_version_and_can_retry(client, monkeypatch):
     from app.services.oem import management
+    from test_oem_results import run, finish
     task, batch = prepare(client)
-    success(batch)
+    result = run(client, batch)
+    finish(result['id'])
     group = client.post(f"/api/oem/batches/{batch['id']}/publish", json={'expected_version': 0}).json()
     write = management.write_publication
     def fail(*args, **kwargs):
+        write(*args, **kwargs)
         raise RuntimeError('test rebuild failure')
     monkeypatch.setattr(management, 'write_publication', fail)
     failed = wait_operation(client, delete(client, 'batches', batch['id'], 'failed-withdraw'))
     assert failed['status'] == 'failed'
     assert client.get(f"/api/oem/groups/{group['id']}").json()['version'] == 1
-    assert client.get(f"/api/oem/batches/{batch['id']}").status_code == 200
+    current = client.get(f"/api/oem/batches/{batch['id']}").json()
+    assert [row['id'] for row in current['results']] == [result['id']]
+    assert current['current_result_id'] == result['id']
+    assert client.get('/api/oem/results/' + result['id']).status_code == 200
+    assert client.get('/api/oem/comparison', params={'batch_id': batch['id'], 'result_id': result['id']}).status_code == 200
     monkeypatch.setattr(management, 'write_publication', write)
     retried = wait_operation(client, client.post(f"/api/oem/operations/{failed['id']}/retry"))
     assert retried['status'] == 'succeeded', retried
+    assert client.get('/api/oem/results/' + result['id']).status_code == 404
+
+
+@pytest.mark.parametrize('fail_cleanup', [False, True])
+def test_withdraw_published_batch_cleans_pending_result_and_preserves_history(client, monkeypatch, fail_cleanup):
+    from app.database import SessionLocal
+    from app.models import OemResult
+    from app.services.oem import management
+    from app.services.oem.assets import file_for
+    from test_oem_results import run, finish
+    _, batch = prepare(client)
+    first = run(client, batch)
+    finish(first['id'])
+    old_asset = client.get('/api/oem/results/' + first['id']).json()['result_asset_id']
+    group = client.post(f"/api/oem/batches/{batch['id']}/publish", json={'expected_version': 0}).json()
+    second = run(client, batch, 'sparsemask')
+    finish(second['id'], 4)
+    new_asset = client.get('/api/oem/results/' + second['id']).json()['result_asset_id']
+    with SessionLocal() as session:
+        new_path = file_for(session, new_asset)
+    preview = client.get(f"/api/oem/batches/{batch['id']}/deletion-preview").json()
+    assert new_asset in [row['id'] for row in preview['cleanup_assets']]
+    remove = management.delete_asset
+    def fail_once(session, identity):
+        if identity == new_asset:
+            raise OSError('test cleanup failure')
+        return remove(session, identity)
+    if fail_cleanup:
+        monkeypatch.setattr(management, 'delete_asset', fail_once)
+    operation = wait_operation(client, delete(client, 'batches', batch['id'], 'withdraw-pending-result'))
+    if fail_cleanup:
+        assert operation['status'] == 'failed', operation
+        assert new_asset in operation['detail']['cleanup_pending']
+        assert new_path.exists()
+        monkeypatch.setattr(management, 'delete_asset', remove)
+        operation = wait_operation(client, client.post(f"/api/oem/operations/{operation['id']}/retry"))
+    assert operation['status'] == 'succeeded', operation
+    assert second['id'] in operation['detail']['discard_result_ids']
+    assert client.get('/api/oem/batches/' + batch['id']).status_code == 404
+    assert client.get('/api/assets/' + new_asset).status_code == 404
+    assert not new_path.exists()
+    for identity in [batch['input_asset_id'], old_asset]:
+        assert client.get('/api/assets/' + identity + '/download').status_code == 200
+    assert client.get('/api/oem/comparison', params={'group_id': group['id'], 'version': 1}).status_code == 200
+    with SessionLocal() as session:
+        assert session.get(OemResult, second['id']).result_asset_id is None
 
 
 def test_bulk_task_deletion_is_idempotent_and_keeps_task_scopes_separate(client):

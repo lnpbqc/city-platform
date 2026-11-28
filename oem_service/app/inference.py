@@ -1,4 +1,4 @@
-"""FasterSeg inference; georeferencing is preserved by the raster caller."""
+"""OEM model adapters; georeferencing is preserved by the raster caller."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -92,6 +92,39 @@ class FasterSeg:
         # Upstream exp(sum(logits)) has the same argmax. Keep logits here to
         # avoid overflow and average overlapping tiles before classifying.
         return ((original + flipped) / 2)[0].cpu().numpy()
+
+    def predict_tile(self, rgb, valid_mask):
+        scores = self.logits(rgb)
+        return np.where(valid_mask, scores.argmax(axis=0) + 1, 0).astype(np.uint8)
+
+
+class SparseMask:
+    def __init__(self, architecture: Path, weights: Path, device='cpu'):
+        from .vendor.sparsemask.sparse_mask_eval_mode import SparseMask as Network
+
+        self.device = torch.device(device)
+        self.model = Network(np.load(architecture, allow_pickle=False), backbone_name='mobilenet_v2',
+                             depth=64, in_channels=3, num_classes=8)
+        parameters = load_checkpoint(weights)['state_dict']
+        # Upstream checkpoints include THOP profiling counters, not learned weights.
+        self.model.load_state_dict({key.removeprefix('module.'): value for key, value in parameters.items()
+                                   if key.rsplit('.', 1)[-1] not in ('total_ops', 'total_params')}, strict=True)
+        self.model.to(self.device).eval()
+
+    @torch.inference_mode()
+    def logits(self, rgb):
+        # The upstream SparseMask evaluator retains OpenCV's BGR channel order.
+        image = normalize_rgb(rgb[..., ::-1]).to(self.device)
+        original = self.model(image)
+        flipped = self.model(image.flip(-1)).flip(-1)
+        # SparseMask's upstream TTA exponentiates before interpolation. A shared
+        # offset prevents overflow; restore log scores for overlap averaging.
+        summed = original.double() + flipped.double()
+        offset = summed.amax()
+        scores = torch.nn.functional.interpolate((summed - offset).exp(), size=rgb.shape[:2],
+                                                mode='bilinear', align_corners=True)
+        scores = (scores.clamp_min(torch.finfo(scores.dtype).tiny).log() + offset) / 2
+        return scores[0].float().cpu().numpy()
 
     def predict_tile(self, rgb, valid_mask):
         scores = self.logits(rgb)

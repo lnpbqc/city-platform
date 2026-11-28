@@ -19,7 +19,11 @@
 .oem-workspace h2 { font-size: 14px; margin: 22px 0 10px; font-weight: 650; }
 .oem-workspace .task-row { display: flex; width: 100%; text-align: left; padding: 18px 4px; border-bottom: 1px solid var(--line); gap: 14px; }.task-row > span:first-of-type { display: grid; gap: 6px; }.task-row > span:last-child { margin-left: auto; color: #2563eb; }.task-row small { color: #64748b; }.task-row:hover { background: #f7faff; }
 .empty { padding: 32px 0; color: #64748b; }.pager { display: flex; align-items: center; justify-content: end; gap: 12px; padding-top: 20px; }
-.oem-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 12px; }
+.oem-body { --oem-sidebar-width: 320px; position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: var(--oem-sidebar-width) minmax(0, 1fr); gap: 12px; }
+.oem-body.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.oem-body > .sidebar-toggle { position: absolute; z-index: 6; left: calc(var(--oem-sidebar-width) + 6px); top: 50%; transform: translate(-50%, -50%); display: flex; align-items: center; justify-content: center; width: 24px; height: 56px; min-height: 56px; padding: 0; border: 1px solid #bdcce0; border-radius: 6px; background: white; color: #475569; box-shadow: 0 2px 8px #23345018; }
+.oem-body > .sidebar-toggle:hover { color: #1d4ed8; background: #eaf1ff; border-color: #93afe8; }
+.oem-body.sidebar-collapsed > .sidebar-toggle { left: 0; transform: translateY(-50%); border-left: 0; border-radius: 0 6px 6px 0; }
 .oem-sidebar { padding: 0 3px 0 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; background: transparent; border: 0; }
 .oem-block { padding: 14px; background: white; border: 1px solid #d5dfeb; border-radius: 8px; }
 .oem-result-block { border-color: #bdcdf3; background: #f8faff; }
@@ -47,7 +51,7 @@
 .class-download-menu > a:hover { background: #edf3ff; }
 .class-stat { display: flex; align-items: center; gap: 8px; font-size: 12px; border-top: 1px solid var(--line); padding: 10px 0; }.class-stat i { width: 12px; height: 12px; border: 1px solid #cbd5e1; flex-shrink: 0; }.class-stat span { display: grid; gap: 5px; }.class-stat small { color: #64748b; }.class-stat a { margin-left: auto; }
 .oem-workspace .batch-row { display: grid; grid-template-columns: 1fr auto; width: 100%; text-align: left; padding: 12px 8px; border: 1px solid var(--line); margin-top: 8px; }.batch-row small { grid-column: 1/-1; color: #64748b; }.batch-row span { font-size: 12px; color: #64748b; }
-@media(max-width: 900px) { .oem-body { grid-template-columns: 250px minmax(0, 1fr); }.oem-heading { flex-wrap: wrap; } }
+@media(max-width: 900px) { .oem-body { --oem-sidebar-width: 250px; }.oem-heading { flex-wrap: wrap; } }
 @media(max-width: 650px) { .oem-workspace { inset: 76px 8px 8px; overflow-y: auto; }.oem-body { display: flex; flex-direction: column; min-height: auto; flex: none; }.oem-sidebar { max-height: 380px; flex-shrink: 0; }.oem-main { min-height: 560px; }.create-task { grid-template-columns: 1fr; }.oem-heading h1 { font-size: 17px; }.topic-grid { grid-template-columns: 1fr; } }
 
 .oem-workspace input[type="checkbox"] { width: 17px; height: 17px; min-height: 17px; flex-shrink: 0; accent-color: var(--blue); }
@@ -65,6 +69,9 @@
 .delete-preview { border-top: 1px solid #d8e1ec; padding-top: 8px; }
 .oem-main:has(.image-registration) { overflow: auto; }
 .oem-sidebar .batch-menu { position: absolute; right: 4px; top: 7px; }
+.recognition-actions { margin-top: 12px; }
+.result-choice { margin-top: 14px; padding: 12px; border: 1px solid #bfd0f5; border-radius: 6px; background: #edf3ff; color: #233e71; font-size: 12px; line-height: 1.8; }
+.result-choice p { margin: 6px 0; }.result-choice .actions { margin-top: 10px; }.result-choice .actions > button { flex: 1; font-size: 12px; }
 .batch-menu :deep(.action-menu-items) { top: auto; bottom: calc(100% + 4px); }
 .batch-entry:hover { background: #edf3ff; }
 @media(max-width: 900px) { .downloads > a, .downloads > .download-disabled, .geojson-download > summary { white-space: normal; } }

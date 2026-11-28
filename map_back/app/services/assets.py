@@ -264,7 +264,7 @@ def asset_for_url(session: Session, url: str, kind: str):
 
 
 def references(session: Session, identity: str):
-    from app.models import OemBatch, OemPublication, ThematicGroup
+    from app.models import OemBatch, OemResult, OemPublication, ThematicGroup
     linked = [{"id": layer.id, "name": layer.name} for layer in session.scalars(select(Layer).where(Layer.asset_id == identity).order_by(Layer.created_at))]
     linked.extend({"type": "scene", "id": scene.id, "name": scene.document["name"], "version": scene.version,
                    "asset_version": reference.asset_version} for scene, reference in session.execute(
@@ -273,10 +273,15 @@ def references(session: Session, identity: str):
     linked.extend({'type': 'oem_batch', 'task_id': batch.task_id, 'id': batch.id, 'name': 'OEM 识别批次 ' + batch.id} for batch in session.scalars(
         select(OemBatch).where((OemBatch.input_asset_id == identity) | (OemBatch.result_asset_id == identity) |
                               (OemBatch.original_asset_id == identity))))
+    linked.extend({'type': 'oem_result', 'task_id': batch.task_id, 'id': result.id,
+                   'name': {'fasterseg': 'FasterSeg', 'sparsemask': 'SparseMask'}.get(result.model_id, result.model_id) + ' 识别结果'}
+                  for result, batch in session.execute(select(OemResult, OemBatch).join(OemBatch, OemResult.batch_id == OemBatch.id)
+                      .where((OemResult.input_asset_id == identity) | (OemResult.result_asset_id == identity))))
     asset = session.get(Asset, identity)
     if asset and asset.origin == 'simulation':
         for publication in session.scalars(select(OemPublication)):
-            if any(row['asset_id'] == identity for row in publication.document.get('layers', [])):
+            if (any(row['asset_id'] == identity for row in publication.document.get('layers', [])) or
+                any(identity in (row['input_asset_id'], row['result_asset_id']) for row in publication.document.get('contributions', []))):
                 group = session.get(ThematicGroup, publication.group_id)
                 linked.append({'type': 'oem_publication', 'id': publication.id, 'task_id': group.task_id,
                     'name': f'{group.name} · 成果版本 {publication.version}'})
@@ -452,7 +457,7 @@ def set_calibrated_layer(layer: Layer, version: AssetVersion) -> None:
 
 def asset_record(session: Session, asset: Asset, detail=False, inspect_files=True):
     from app.services.rendering import describe, expired_source
-    fields = ("id", "original_name", "type", "entry_url", "byte_size", "file_count", "uploaded_at", "discovered_at", "status", "error", "current_version", "source_kind", "protected", "name", "source", "coordinate_description", "origin", "oem_task_id", "oem_task_name", "oem_batch_id", "oem_role")
+    fields = ("id", "original_name", "type", "entry_url", "byte_size", "file_count", "uploaded_at", "discovered_at", "status", "error", "current_version", "source_kind", "protected", "name", "source", "coordinate_description", "origin", "oem_task_id", "oem_task_name", "oem_batch_id", "oem_result_id", "oem_role")
     result = {key: getattr(asset, key) for key in fields}
     from app.models import ObjectIndex
     state = session.get(ObjectIndex, (asset.id, asset.current_version))
