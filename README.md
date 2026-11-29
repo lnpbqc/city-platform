@@ -80,9 +80,10 @@ Set-Location D:\city
 | [文档导航](docs/README.md) | 按任务选择阅读入口 |
 | [功能说明](docs/功能说明.md) | 地图、数据管理、查询、时间轴、仿真、回放与收藏 |
 | [开发说明](docs/开发说明.md) | 结构、模块职责、测试和核心验证 |
-| [部署说明](docs/部署说明.md) | Windows 安装启动、构建预览、升级、备份恢复和排障 |
-| [Linux systemd 部署](docs/Linux-systemd部署.md) | 安装、OEM、HTTPS、启停、更新与恢复 |
-| [Linux 非 systemd 部署](docs/Linux非systemd部署.md) | 安装、OEM、Supervisor、IP 访问、更新与恢复 |
+| [部署说明](docs/部署说明.md) | Windows 首次部署、四项服务管理和分步更新 |
+| [Linux systemd 部署](docs/Linux-systemd部署.md) | 首次部署、HTTPS、四项服务管理和分步更新 |
+| [Linux 非 systemd 部署](docs/Linux非systemd部署.md) | 首次部署、Supervisor、IP 访问和分步更新 |
+| [部署运维参考](docs/部署运维参考.md) | 配置调整、旧部署接入、备份恢复和排障 |
 | [切片服务使用说明](tile_service/README.md) | WSL 切片服务启停、地址、令牌及存储位置 |
 | [接口说明](docs/api_contract.md) | API 速查、版本、并发、幂等和错误规则 |
 | [数据与模型说明](docs/数据与模型说明.md) | 数据来源、坐标、上传规范、白模生成及 Max→3D Tiles 流程 |

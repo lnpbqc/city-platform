@@ -39,6 +39,47 @@ const newResult = { id: 'new', model_id: 'sparsemask', model_version: 'sparsemas
 const resultBatch = { id: 'batch', task_id: 'task', status: 'succeeded', result_asset_id: 'old-asset',
   current_result_id: 'old', pending_result_id: 'new', active_result_id: null, results: [newResult, oldResult] }
 
+test('a pending metadata request does not block the original or healthy result', async t => {
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  const state = await resultWorkspace(t, { getOemComparison: target => target.result_id === 'new'
+    ? pending : Promise.resolve({ original_url: '/input', result_url: '/old' }) })
+  state.batch.value = resultBatch
+  const loading = state.loadComparison()
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(state.comparison.value?.original_url, '/input')
+    assert.equal(state.comparisonPanes.value[0].url, '/old')
+    assert.equal(state.comparisonPanes.value[1].url, null)
+  } finally {
+    release({ original_url: '/input', result_url: '/new' })
+    await loading
+  }
+})
+
+test('metadata timeout aborts only the pending request and retry reuses healthy cache', async t => {
+  let blocked = true, signal
+  const calls = []
+  const state = await resultWorkspace(t, { getOemComparison: (target, abortSignal) => {
+    calls.push(target.result_id)
+    if (blocked && target.result_id === 'new') { signal = abortSignal; return new Promise(() => {}) }
+    return Promise.resolve({ original_url: '/input', result_url: '/' + target.result_id })
+  } })
+  state.batch.value = resultBatch
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const loading = state.loadComparison()
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(30_000)
+  await loading
+  assert.equal(signal?.aborted, true)
+  assert.equal(state.comparisonPanes.value[0].url, '/old')
+  assert.match(state.comparisonPanes.value[1].error, /超时/)
+  blocked = false
+  await state.loadComparison()
+  assert.deepEqual(calls, ['old', 'new', 'new'])
+  assert.equal(state.comparisonPanes.value[1].url, '/new')
+})
+
 test('retained success remains publishable after a cancelled or failed rerun', async t => {
   const state = await resultWorkspace(t, {})
   for (const status of ['cancelled', 'failed']) {

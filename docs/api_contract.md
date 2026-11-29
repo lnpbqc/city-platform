@@ -92,6 +92,8 @@ GeoJSON 使用现有上传接口，`category` 只表示目录分组，文件可�
 
 资产详情及版本响应的 `files=[{path,size}]` 保存相对文件路径与字节数，路径分隔符为 `/`；外部资产返回空清单。资产来源由资产 ID、版本及 3D Tiles 的 `revision` 标识，扫描和下载检查文件清单与大小。
 
+历史上传的 network/unknown 类型 JSON 可通过原文件下载接口获取，返回 `application/json`，删除沿用引用保护。它们不因旧路网退役被删除，也不直接套用 GeoJSON 的七天清理；GeoJSON 原件到期后返回 `410 SOURCE_EXPIRED`，仍可使用版本快照导出。
+
 `bounds` 为 WGS84 西、南、东、北及可选高程，跨日期变更线允许 west 大于 east。统计只计算可测得的本地容量；对象数取可用资产当前版本，同资产多个登记计一次，历史版本元信息保留。
 
 删除冲突返回逐版本引用明细。`type=scene` 包含场景 ID、名称、版本和资产版本，`type=run` 包含运行 ID 及快照信息；旧图层引用保留 `id/name`。独立引用者数量与明细条数分别计算，同一场景引用两个版本对应一个场景、两条明细。
@@ -152,6 +154,8 @@ GeoJSON 对象 ID 由资产 ID、版本和原始 Feature 序号生成 UUID5；�
 
 旧 `/api/networks` 和 `/api/runs` 接口已移除。普通场景的旧兼容字段仅接受空路网、空起终点、空阻断列表及空运行 ID。
 
+旧路网退役仅清理内置/生成的 network 资产及运行产物，不生成退役备份。用户上传资产、原件及版本保留，数据库迁移不恢复已删除的旧路网文件。
+
 | OEM 接口 | 行为 |
 | --- | --- |
 | `GET/POST /api/oem/tasks` | 分页任务列表／创建任意名称任务 |
@@ -201,6 +205,8 @@ GeoJSON 对象 ID 由资产 ID、版本和原始 Feature 序号生成 UUID5；�
 删除已发布批次按当前成果记录的原发布顺序重建，成功后统一切换八类、统计与整体对比；空集合清空活动图层。场景与有效历史发布引用保护资产，引用类型包含 oem_batch/oem_result/oem_publication。删除任务不删除场景或收藏。晚到推理结果只进入清理，不重新登记。
 
 推理服务 `DELETE /v1/jobs/{id}` 保持取消语义；加 `?purge=true` 请求清理。运行中返回 pending，释放文件后清理，完成返回 `purged:true`；404 视为已清理。`GET /health` 返回 `job_purge:true` 表示支持清理协议。
+
+`GET /health` 同时返回 `worker_alive/storage_ready/error`；`ready` 要求存在可用模型、队列存活且存储可写。队列或存储不可用时提交返回 503。主平台保留各次重试的远端任务 ID，删除或舍弃结果时逐一清理，失败项可重试。
 
 推理服务 `GET /v1/models` 返回各模型可用状态；`POST /v1/jobs` 接收 image、model_id（默认 fasterseg）及可选 model_version。作业和产物均携带实际模型 ID/版本，幂等键不能跨模型复用；健康接口同时返回 models。两种模型共用单任务队列，按需切换，不自动替换用户选择的模型。
 

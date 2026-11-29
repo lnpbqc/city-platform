@@ -31,10 +31,11 @@ def test_asset_version_has_no_hash_column():
 def test_migration_removes_digests_without_reading_files_or_losing_references(tmp_path):
     script = r'''
 import json
+from datetime import datetime
 from unittest.mock import patch
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, text, MetaData, Table
 from app.database import SessionLocal, engine, FILES_DIR
 from app.models import Asset, AssetVersion, Layer
 
@@ -45,17 +46,19 @@ payload = b'{"type":"FeatureCollection","features":[]}'
 folder = FILES_DIR / identity
 folder.mkdir()
 (folder / 'data.geojson').write_bytes(payload)
+legacy = MetaData()
+assets = Table('assets', legacy, autoload_with=engine)
+versions = Table('asset_versions', legacy, autoload_with=engine)
+layers = Table('layers', legacy, autoload_with=engine)
 with SessionLocal() as session:
-    asset = Asset(id=identity, name='old asset', type='geojson', source_kind='upload',
-        entry_url=f'/data-files/{identity}/data.geojson', byte_size=len(payload), file_count=1)
-    session.add(asset)
-    session.flush()
-    session.add(AssetVersion(asset_id=identity, version='1.0.0', entry_url=asset.entry_url,
-        byte_size=len(payload), file_count=1, file_manifest=[{'path':'data.geojson','size':len(payload),'sha256':'a'*64}]))
-    session.flush()
-    session.execute(text('UPDATE asset_versions SET sha256=:hash'), {'hash':'b'*64})
-    session.add(Layer(id='legacy-layer', name='legacy layer', type='geojson', category='custom', source='',
-        url=asset.entry_url, asset_id=identity, asset_version='1.0.0'))
+    entry = f'/data-files/{identity}/data.geojson'
+    session.execute(assets.insert().values(id=identity, name='old asset', type='geojson', source_kind='upload',
+        entry_url=entry, byte_size=len(payload), file_count=1, discovered_at=datetime.now(), status='active', error=''))
+    session.execute(versions.insert().values(asset_id=identity, version='1.0.0', entry_url=entry,
+        byte_size=len(payload), file_count=1, created_at=datetime.now(), sha256='b'*64,
+        file_manifest=[{'path':'data.geojson','size':len(payload),'sha256':'a'*64}]))
+    session.execute(layers.insert().values(id='legacy-layer', name='legacy layer', type='geojson', category='custom', source='',
+        url=entry, asset_id=identity, asset_version='1.0.0', created_at=datetime.now()))
     session.execute(text("INSERT INTO geojson_snapshots VALUES (:id,'1.0.0',0,:hash,1)"), {'id':identity,'hash':'c'*64})
     session.execute(text("INSERT INTO geojson_members VALUES (:id,'1.0.0',0,'title',:value)"), {'id':identity,'value':json.dumps('legacy metadata')})
     session.commit()

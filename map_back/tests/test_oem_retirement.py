@@ -11,7 +11,7 @@ def test_old_routing_endpoints_are_removed_and_map_scenes_remain(client):
     assert client.post('/api/scenes', json={**body, 'network': {'asset_id': 'old', 'version': '1'}}).status_code == 422
 
 
-def test_retirement_migration_backs_up_and_preserves_map_data(tmp_path):
+def test_retirement_migration_has_no_backup_and_preserves_user_files(tmp_path):
     import os
     import subprocess
     import sys
@@ -20,13 +20,14 @@ def test_retirement_migration_backs_up_and_preserves_map_data(tmp_path):
     environment = {**os.environ, 'MAP_STORAGE_DIR': str(tmp_path),
         'MAP_DATABASE_URL': 'sqlite:///' + (tmp_path / 'catalog.db').as_posix(), 'PYTHONIOENCODING': 'utf-8'}
     script = r'''
-import json, sqlite3
+import json
 from datetime import datetime
 from pathlib import Path
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import MetaData, Table
 from app.database import STORAGE_DIR, SessionLocal, engine
-from app.models import Asset, Bookmark, NetworkVersion, Scene, Run
+from app.models import Asset, AssetVersion, Bookmark, NetworkVersion, Scene, Run
 config = Config('alembic.ini')
 command.upgrade(config, '0026_oem')
 with SessionLocal() as session:
@@ -35,9 +36,21 @@ with SessionLocal() as session:
     now = datetime.now()
     session.add_all([Scene(id='map', version=1, created_at=now, updated_at=now, document={'name': 'keep', 'network': None, 'run_id': None}),
         Scene(id='old', version=1, created_at=now, updated_at=now, network_id='legacy', network_version='1', document={'name': 'remove', 'run_id': None}),
-        Asset(id='road', type='geojson', name='ordinary road', source_kind='upload'),
         Bookmark(id='keep', name='map', kind='scene', state={'page': 'map', 'scene_id': 'map'}),
         Bookmark(id='remove', name='old', kind='scene', state={'page': 'simulation', 'scene_id': 'old'})])
+    assets = Table('assets', MetaData(), autoload_with=engine)
+    session.execute(assets.insert().values(id='road', type='geojson', name='ordinary road', source_kind='upload',
+        byte_size=0, file_count=0, discovered_at=now, status='active', error=''))
+    versions = Table('asset_versions', MetaData(), autoload_with=engine)
+    for identity, kind in [('builtin', 'default'), ('computed', 'generated'), ('user-network', 'upload')]:
+        folder = STORAGE_DIR/'files'/identity
+        folder.mkdir(parents=True)
+        (folder/'network.json').write_text('{"nodes":[],"edges":[]}', encoding='utf-8')
+        url = f'/data-files/{identity}/network.json'
+        session.execute(assets.insert().values(id=identity, type='network', name=identity, source_kind=kind,
+            entry_url=url, byte_size=23, file_count=1, discovered_at=now, status='active', error=''))
+        session.execute(versions.insert().values(asset_id=identity, version='1.0.0', entry_url=url,
+            byte_size=23, file_count=1, created_at=now))
     session.commit()
 (STORAGE_DIR/'runs').mkdir()
 (STORAGE_DIR/'runs'/'old.json').write_text('{}')
@@ -49,12 +62,15 @@ with SessionLocal() as session:
     assert session.get(Bookmark, 'keep') is not None
     assert session.get(Bookmark, 'remove') is None
     assert session.query(NetworkVersion).count() == 0
-backup = next((STORAGE_DIR/'backups').glob('retire-routing-*'))
-assert (backup/'runs'/'old.json').exists()
+    assert session.get(Asset, 'user-network') is not None
+    assert session.get(AssetVersion, ('user-network', '1.0.0')) is not None
+    assert session.get(Asset, 'builtin') is None
+    assert session.get(Asset, 'computed') is None
+assert not list((STORAGE_DIR/'backups').glob('retire-routing-*'))
 assert not (STORAGE_DIR/'runs').exists()
-with sqlite3.connect(backup/'catalog.db') as source:
-    assert source.execute('SELECT count(*) FROM network_versions').fetchone()[0] == 1
-    assert source.execute('SELECT count(*) FROM scenes').fetchone()[0] == 2
+assert not (STORAGE_DIR/'files'/'builtin').exists()
+assert not (STORAGE_DIR/'files'/'computed').exists()
+assert (STORAGE_DIR/'files'/'user-network'/'network.json').is_file()
 engine.dispose()
 '''
     result = subprocess.run([sys.executable, '-c', script], cwd=backend, env=environment,

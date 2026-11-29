@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import shutil
 import threading
 import uuid
@@ -26,6 +27,7 @@ class Jobs:
         self.closed = threading.Event()
         self.records = {}
         self.active_id = None
+        self.storage_error = ''
         for path in self.root.glob('*/job.json'):
             record = json.loads(path.read_text(encoding='utf-8'))
             record.setdefault('model_id', 'fasterseg')
@@ -41,13 +43,36 @@ class Jobs:
 
     def update(self, identity, **changes):
         with self.lock:
-            record = self.records[identity]
-            record.update(changes)
+            record = {**self.records[identity], **changes}
             path = self.root / identity / 'job.json'
             temporary = path.with_suffix('.tmp')
-            temporary.write_text(json.dumps(record, ensure_ascii=False), encoding='utf-8')
-            temporary.replace(path)
+            try:
+                temporary.write_text(json.dumps(record, ensure_ascii=False), encoding='utf-8')
+                temporary.replace(path)
+            except OSError as error:
+                self.storage_error = str(error)
+                raise
+            self.records[identity] = record
+            self.storage_error = ''
             return dict(record)
+
+    def health(self):
+        with self.lock:
+            return {'worker_alive': self.thread.is_alive() and not self.closed.is_set(),
+                    'storage_ready': not self.storage_error, 'error': self.storage_error}
+
+    def finish(self, identity, **changes):
+        # Retry only persistence, never the inference that already finished.
+        while not self.closed.is_set():
+            try:
+                with self.lock:
+                    if identity not in self.records:
+                        return
+                    if self.records[identity]['status'] == 'cancelled':
+                        changes = {'status': 'cancelled'}
+                    return self.update(identity, **changes)
+            except OSError:
+                self.closed.wait(1)
 
     def get(self, identity):
         with self.lock:
@@ -63,13 +88,20 @@ class Jobs:
                 return dict(existing)
             identity = str(uuid.uuid4())
             directory = self.root / identity
-            directory.mkdir()
-            (directory / 'input.tif').write_bytes(data)
-            self.records[identity] = {'id': identity, 'key': key, 'input_sha256': digest,
+            record = {'id': identity, 'key': key, 'input_sha256': digest,
                 'status': 'queued', 'stage': '等待推理', 'progress': 0, 'error': '',
                 'model_id': model_id, 'model_version': self.models.info(model_id)['model_version'],
                 'created_at': datetime.now(timezone.utc).isoformat()}
-            record = self.update(identity)
+            try:
+                directory.mkdir()
+                (directory / 'input.tif').write_bytes(data)
+                self.records[identity] = record
+                record = self.update(identity)
+            except OSError as error:
+                self.storage_error = str(error)
+                self.records.pop(identity, None)
+                shutil.rmtree(directory, ignore_errors=True)
+                raise
         self.wake.set()
         return record
 
@@ -97,14 +129,23 @@ class Jobs:
 
     def loop(self):
         while not self.closed.is_set():
-            with self.lock:
-                record = next((dict(item) for item in self.records.values() if item['status'] == 'queued'), None)
-                if record:
-                    self.update(record['id'], status='running', stage='加载模型')
-                    self.active_id = record['id']
-                else:
-                    record = None
-                    self.wake.clear()
+            try:
+                with self.lock:
+                    record = next((dict(item) for item in self.records.values() if item['status'] == 'queued'), None)
+                    if record:
+                        self.update(record['id'], status='running', stage='加载模型')
+                        self.active_id = record['id']
+                    else:
+                        self.wake.clear()
+                        if self.storage_error:
+                            probe = self.root / '.storage-check'
+                            probe.write_bytes(b'')
+                            probe.unlink()
+                            self.storage_error = ''
+            except OSError as error:
+                self.storage_error = str(error)
+                self.closed.wait(1)
+                continue
             if record is None:
                 self.wake.wait(1)
                 continue
@@ -134,23 +175,25 @@ class Jobs:
                 with zipfile.ZipFile(directory / 'artifacts.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
                     for name in ('classes.tif', 'manifest.json'):
                         archive.write(directory / name, name)
-                with self.lock:
-                    if not cancelled():
-                        self.update(identity, status='succeeded', stage='识别完成', progress=1)
+                self.finish(identity, status='succeeded', stage='识别完成', progress=1)
             except InterruptedError:
-                self.update(identity, status='cancelled' if not self.closed.is_set() else 'failed',
+                self.finish(identity, status='cancelled' if not self.closed.is_set() else 'failed',
                             stage='已中止', error='识别中断' if self.closed.is_set() else '')
             except Exception as error:
-                self.update(identity, status='failed', stage='识别失败', error=str(error))
+                logging.getLogger('oem.jobs').exception('OEM job failed: %s', identity)
+                self.finish(identity, status='failed', stage='识别失败', error=str(error))
             finally:
                 predictor = None
                 with self.lock:
-                    self.active_id = None
-                    if self.records.get(identity, {}).get('purge_requested'):
-                        try:
+                    purge_requested = self.records.get(identity, {}).get('purge_requested')
+                if purge_requested:
+                    try:
+                        with self.lock:
                             self._purge(identity)
-                        except OSError as error:
-                            self.update(identity, status='failed', stage='数据清理失败，可重试', error=str(error))
+                    except OSError as error:
+                        self.finish(identity, status='failed', stage='数据清理失败，可重试', error=str(error))
+                with self.lock:
+                    self.active_id = None
 
     def close(self):
         self.closed.set()

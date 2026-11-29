@@ -611,6 +611,12 @@ def prepare_download(session: Session, identity: str):
                 shutil.copyfile(root / entry, target)
                 filename = Path(asset.original_name or 'image.tif').name
                 media_type = 'image/tiff'
+            elif (asset.type in ('network', 'unknown') and asset.source_kind == 'upload'
+                  and Path(entry).suffix.lower() in ('.json', '.geojson')):
+                target = temporary / 'source.json'
+                shutil.copyfile(root / entry, target)
+                filename = Path((asset.original_name or Path(entry).name).replace('\\', '/')).name
+                media_type = 'application/json'
             else:
                 raise HTTPException(409, "未识别的数据类型，不能下载")
             if version and version.file_manifest:

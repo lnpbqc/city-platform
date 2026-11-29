@@ -40,6 +40,7 @@ const sidebarCollapsed = ref(false), mapHeading = ref(0), workbenchCamera = shal
 const resultComparisons = shallowRef<Record<string, OemComparison>>({})
 const comparisonErrors = ref<Record<string, string>>({})
 const comparisonCache = new Map<string, Promise<OemComparison>>()
+const comparisonAborts = new Map<string, AbortController>()
 let comparisonContext = '', comparisonRequest = 0
 const preparationProgress = ref<{ stage: string; done: number | null; total: number | null } | null>(null)
 const pageNumber = ref(1), totalTasks = ref(0), drawing = ref(false)
@@ -117,33 +118,52 @@ async function refreshGroups() { groups.value = await api.getOemGroups() }
 function cachedComparison(key: string, target: Parameters<typeof api.getOemComparison>[0]) {
   let request = comparisonCache.get(key)
   if (!request) {
-    request = api.getOemComparison(target)
+    const controller = new AbortController()
+    comparisonAborts.set(key, controller)
+    let timer: ReturnType<typeof setTimeout>
+    request = new Promise<OemComparison>((resolve, reject) => {
+      controller.signal.addEventListener('abort', () => reject(new Error('对比加载已取消')), { once: true })
+      timer = setTimeout(() => { reject(new Error('对比描述加载超时，请重试')); controller.abort() }, 30_000)
+      api.getOemComparison(target, controller.signal).then(resolve, reject)
+    }).finally(() => {
+      clearTimeout(timer)
+      if (comparisonAborts.get(key) === controller) comparisonAborts.delete(key)
+    })
     comparisonCache.set(key, request)
     void request.catch(() => { if (comparisonCache.get(key) === request) comparisonCache.delete(key) })
   }
   return request
+}
+function clearComparisonCache() {
+  for (const controller of comparisonAborts.values()) controller.abort()
+  comparisonAborts.clear()
+  comparisonCache.clear()
 }
 async function loadComparison() {
   if (!batch.value) return
   const identity = batch.value.id, mode = scope.value, request = ++comparisonRequest
   if (batch.value.status === 'positioning') return
   const context = `${identity}:${batch.value.input_asset_id}:${batch.value.placement_revision ?? 0}`
-  if (context !== comparisonContext) { comparisonContext = context; comparisonCache.clear(); resultComparisons.value = {}; comparisonErrors.value = {} }
+  if (context !== comparisonContext) { comparisonContext = context; clearComparisonCache(); resultComparisons.value = {}; comparisonErrors.value = {} }
   const group = selectedGroup.value
   const visible = displayResults.value
   const jobs = mode === 'group' && group ? [{ id: 'group', request: cachedComparison(`group:${group.id}:${group.version}`, { group_id: group.id, version: group.version }) }]
     : visible.length ? visible.map(item => ({ id: item.id, request: cachedComparison(`result:${item.id}:${item.result_asset_id}`, { batch_id: identity, result_id: item.id }) }))
     : [{ id: 'batch', request: cachedComparison(`batch:${batch.value.result_asset_id ?? ''}`, { batch_id: identity }) }]
-  const loaded = await Promise.allSettled(jobs.map(job => job.request))
-  if (batch.value?.id !== identity || scope.value !== mode || request !== comparisonRequest) return
-  const entries: [string, OemComparison][] = [], errors: Record<string, string> = {}
-  loaded.forEach((value, index) => {
-    if (value.status === 'fulfilled') entries.push([jobs[index]!.id, value.value])
-    else errors[jobs[index]!.id] = message(value.reason)
-  })
-  comparisonErrors.value = errors
-  resultComparisons.value = { ...resultComparisons.value, ...Object.fromEntries(entries) }
-  if (entries.length) comparison.value = entries.find(([id]) => id === selectedResultId.value)?.[1] ?? entries[0]![1]
+  const current = () => batch.value?.id === identity && scope.value === mode && request === comparisonRequest
+  await Promise.all(jobs.map(async job => {
+    try {
+      const value = await job.request
+      if (!current()) return
+      const errors = { ...comparisonErrors.value }
+      delete errors[job.id]
+      comparisonErrors.value = errors
+      resultComparisons.value = { ...resultComparisons.value, [job.id]: value }
+      if (!comparison.value || job.id === selectedResultId.value || mode === 'group' || job.id === 'batch') comparison.value = value
+    } catch (failure) {
+      if (current()) comparisonErrors.value = { ...comparisonErrors.value, [job.id]: message(failure) }
+    }
+  }))
 }
 function selectComparisonResult(id: string) { if (scope.value === 'batch' && displayResults.value.some(item => item.id === id)) selectedResultId.value = id }
 function readWorkbenchCamera() {
@@ -176,7 +196,7 @@ async function loadPage() {
   route.value = oemRoute(window.location.hash)
   if (route.value.page !== 'select' && controller.value) { controller.value.destroy(); controller.value = undefined }
   error.value = ''; notice.value = ''; comparison.value = null; scope.value = 'batch'
-  comparisonRequest++; comparisonCache.clear(); comparisonContext = ''; resultComparisons.value = {}; comparisonErrors.value = {}
+  comparisonRequest++; clearComparisonCache(); comparisonContext = ''; resultComparisons.value = {}; comparisonErrors.value = {}
   choicePreview.value = null
   controller.value?.setActive(props.active && route.value.page === 'select')
   if (!props.active || route.value.page === 'home') { pageLoading.value = false; return }
@@ -389,7 +409,7 @@ watch(() => props.active, active => {
   else inputAbort?.abort()
 })
 onMounted(() => { mounted = true; window.addEventListener('hashchange', addressChanged); window.addEventListener('popstate', addressChanged); poll = setInterval(() => { void refresh() }, 2000); void loadPage() })
-onBeforeUnmount(() => { mounted = false; generation++; comparisonRequest++; comparisonCache.clear(); inputAbort?.abort(); clearInterval(poll); controller.value?.destroy(); window.removeEventListener('hashchange', addressChanged); window.removeEventListener('popstate', addressChanged) })
+onBeforeUnmount(() => { mounted = false; generation++; comparisonRequest++; clearComparisonCache(); inputAbort?.abort(); clearInterval(poll); controller.value?.destroy(); window.removeEventListener('hashchange', addressChanged); window.removeEventListener('popstate', addressChanged) })
 </script>
 
 <template>

@@ -22,7 +22,7 @@ export const getOemGroups = () => request<OemGroup[]>('/api/oem/groups')
 export const renameOemGroup = (id: string, name: string) => request<OemGroup>(`/api/oem/groups/${id}`, json({ name }, 'PATCH'))
 export const publishOemBatch = (id: string, body: { group_id?: string; name?: string; expected_version: number; result_id?: string }, key: string) => request<OemGroup>(`/api/oem/batches/${id}/publish`,
   { ...json(body), headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key } })
-export const getOemComparison = (target: { batch_id: string; result_id?: string } | { group_id: string; version: number }) => request<OemComparison>(`/api/oem/comparison?${new URLSearchParams(Object.entries(target).map(([key, value]) => [key, String(value)]))}`)
+export const getOemComparison = (target: { batch_id: string; result_id?: string } | { group_id: string; version: number }, signal?: AbortSignal) => request<OemComparison>(`/api/oem/comparison?${new URLSearchParams(Object.entries(target).map(([key, value]) => [key, String(value)]))}`, { signal })
 export const getOemStatus = () => request<{ configured: boolean; classes: OemClass[] }>('/api/oem/status')
 export const getDeletionPreview = (kind: 'tasks' | 'batches', id: string) => request<DeletionPreview>(`/api/oem/${kind}/${id}/deletion-preview`)
 export const deleteOem = (preview: DeletionPreview, key: string) => request<OemOperation>(`/api/oem/${preview.kind}/${preview.id}`,

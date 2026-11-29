@@ -141,6 +141,15 @@ class OemQueue:
                     response.raise_for_status()
                     remote = response.json()
                     remote_id = remote['id']
+                    # Persist the attempt before validation or cancellation can
+                    # discard its current association. Cleanup also needs late IDs.
+                    with SessionLocal() as session:
+                        reserve_writer(session)
+                        result = session.get(OemResult, identity)
+                        if result:
+                            from .results import remember_remote
+                            remember_remote(result, remote_id)
+                            session.commit()
                     if remote.get('model_id', 'fasterseg') != model_id or remote.get('model_version', MODEL_VERSION) != model_version:
                         client.delete(url + '/v1/jobs/' + remote_id, params={'purge': True})
                         raise ValueError('推理服务不支持所选模型或版本，请更新服务')

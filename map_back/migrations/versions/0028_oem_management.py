@@ -59,10 +59,10 @@ def upgrade():
 
 def downgrade():
     op.drop_table('oem_operations')
-    with op.batch_alter_table('assets') as batch:
-        batch.drop_index('ix_assets_oem_task_id')
-        for name in ('origin','oem_task_id','oem_task_name','oem_batch_id','oem_role'):
-            batch.drop_column(name)
+    # Keep the referenced parent table and its triggers intact during downgrade.
+    op.drop_index('ix_assets_oem_task_id', table_name='assets')
+    for name in ('origin','oem_task_id','oem_task_name','oem_batch_id','oem_role'):
+        op.drop_column('assets', name)
     op.drop_column('oem_batches', 'original_asset_id')
     op.drop_column('oem_batches', 'deleted_at')
     for event in ('insert', 'update'):

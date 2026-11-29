@@ -63,6 +63,16 @@ def mirror(batch, result):
         setattr(batch, name, getattr(result, name))
 
 
+def remote_jobs(result):
+    return list(dict.fromkeys([*result.document.get('remote_attempt_ids', []),
+                               *([result.remote_id] if result.remote_id else [])]))
+
+
+def remember_remote(result, remote_id):
+    result.document = {**result.document,
+                       'remote_attempt_ids': list(dict.fromkeys([*remote_jobs(result), remote_id]))}
+
+
 def create(session, batch, model_id='fasterseg', key=None):
     reserve_writer(session)
     session.refresh(batch)
@@ -119,6 +129,8 @@ def action(session, result, verb):
             raise ApiProblem(409, 'OEM_RESULT_BUSY', '请先完成当前识别或结果取舍')
         result.attempt += 1
         result.submission_key = f'{result.id}:{result.attempt}'
+        if result.remote_id:
+            remember_remote(result, result.remote_id)
         result.remote_id = None
         result.status, result.stage, result.progress, result.error = 'queued', '等待推理服务', 0., ''
         mirror(batch, result)
@@ -201,7 +213,7 @@ def perform_choice(identity):
             discard.deleted_at = datetime.now(timezone.utc)
             operation.document = {**operation.document, 'committed': True,
                 'discard_result_ids': [discard.id], 'cleanup_pending': [discard.result_asset_id] if discard.result_asset_id else [],
-                'remote_jobs': [discard.remote_id] if discard.remote_id else []}
+                'remote_jobs': remote_jobs(discard)}
             operation.stage = '结果已保留，清理不再使用的数据'
             session.commit()
     cleanup(identity)

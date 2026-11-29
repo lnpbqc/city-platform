@@ -25,3 +25,4 @@ __pycache__/
 /.playwright-cli/
 /待办/
 /output/
+/.city-run/

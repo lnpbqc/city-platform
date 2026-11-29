@@ -149,7 +149,8 @@ def perform(identity):
             task, group, batches = target(session, record.kind, record.target_id)
             remote_ids = [batch.remote_id for batch in batches if batch.remote_id]
             results = list(session.scalars(select(OemResult).where(OemResult.batch_id.in_([batch.id for batch in batches]))))
-            remote_ids.extend(result.remote_id for result in results if result.remote_id)
+            from .results import remote_jobs
+            remote_ids.extend(remote_id for result in results for remote_id in remote_jobs(result))
             for result in results:
                 if result.status in ('queued', 'running'):
                     result.status, result.stage = 'cancelled', '删除操作已取消识别'

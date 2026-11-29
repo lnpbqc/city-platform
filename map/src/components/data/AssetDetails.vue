@@ -113,6 +113,7 @@ onBeforeUnmount(() => {
           · <a :href="`/api/assets/${encodeURIComponent(asset.id)}/versions/${encodeURIComponent(asset.current_version)}/geojson`">导出 GeoJSON</a>
         </p>
         <p v-else-if="asset.type === 'raster' && asset.status === 'active'"><a :href="`/api/assets/${encodeURIComponent(asset.id)}/download`">下载 GeoTIFF</a></p>
+        <p v-else-if="['network', 'unknown'].includes(asset.type) && asset.source_kind === 'upload' && asset.status === 'active' && /\.(geo)?json$/i.test(asset.entry_url || '')"><a :href="`/api/assets/${encodeURIComponent(asset.id)}/download`">下载上传原文件</a></p>
         <p v-else-if="asset.type === '3dtiles' && asset.status === 'active' && asset.source_kind !== 'external' && asset.current_version">
           <button class="text-button" type="button" :disabled="zipDownloading" @click="downloadTiles">
             {{ zipDownloading ? '正在准备下载…' : asset.tiles_calibrated ? '下载校准后的 ZIP' : '下载完整 ZIP' }}

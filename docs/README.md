@@ -4,9 +4,10 @@
 | --- | --- |
 | [功能说明](功能说明.md) | 地图操作、数据管理、对象查询、时间对比、仿真与历史回放 |
 | [开发说明](开发说明.md) | 技术栈、模块职责、开发约定、测试及核心验证步骤 |
-| [Windows 完整部署](部署说明.md) | Windows 本机安装、启动、构建预览、升级、备份恢复与排障 |
-| [Linux systemd 完整部署](Linux-systemd部署.md) | 从安装到 OEM GPU/CPU、HTTPS、启停、更新与恢复 |
-| [Linux 非 systemd 完整部署](Linux非systemd部署.md) | 从安装到 OEM GPU/CPU、Supervisor、IP 访问、更新与恢复 |
+| [Windows 完整部署](部署说明.md) | 本机首次部署、四项服务管理和分步更新 |
+| [Linux systemd 完整部署](Linux-systemd部署.md) | 首次部署、HTTPS、四项服务管理和分步更新 |
+| [Linux 非 systemd 完整部署](Linux非systemd部署.md) | 首次部署、Supervisor、IP 访问和分步更新 |
+| [部署运维参考](部署运维参考.md) | 配置调整、旧部署接入、备份恢复和排障 |
 | [切片服务使用说明](../tile_service/README.md) | WSL 服务启停、地址和令牌配置、Windows 与 Linux 的存储分工 |
 | [接口说明](api_contract.md) | API 速查、字段约定、错误、版本、幂等及并发规则 |
 | [数据与模型说明](数据与模型说明.md) | 数据来源、坐标、上传格式、白模生成和 Max→3D Tiles 转换 |

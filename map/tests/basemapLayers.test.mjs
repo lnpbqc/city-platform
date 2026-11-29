@@ -5,6 +5,7 @@ import { parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
 import * as tree from '../src/layers/layerTree.ts'
+import * as oemState from '../src/oem/oemState.ts'
 
 async function setup(file, exports, props) {
   const { descriptor } = parse(await readFile(new URL(`../src/components/${file}.vue`, import.meta.url), 'utf8'))
@@ -13,6 +14,7 @@ async function setup(file, exports, props) {
   const component = scope.run(() => new Function('require', 'defineProps', 'defineEmits', 'exports', code + `\n return { ${exports} }`)(name => {
     if (name === 'vue') return { ...vue, onMounted() {} }
     if (name === '../../layers/layerTree') return tree
+    if (name === '../../oem/oemState') return oemState
     return {}
   }, () => props, () => () => {}, {}))
   return { component, cleanup: () => scope.stop() }
@@ -23,7 +25,7 @@ const layers = [
 ]
 
 test('panel hides the internal basemap and its empty group, but keeps user map services', async t => {
-  const props = vue.reactive({ layers, filter: 'all' })
+  const props = vue.reactive({ layers, filter: 'ordinary' })
   const { component, cleanup } = await setup('layers/LayerPanel', 'visibleLayers, groups, search, folded, toggleGroup', props)
   t.after(cleanup)
   assert.deepEqual(component.visibleLayers.value.map(layer => layer.id), ['roads'])
@@ -40,10 +42,14 @@ test('panel hides the internal basemap and its empty group, but keeps user map s
   assert.deepEqual(component.groups.value, [])
   component.search.value = ''
   props.layers = [...layers, { ...layers[1], id: 'buildings', name: '建筑', category: '建筑', builtin: true },
-    { ...layers[1], id: 'detached', category: '专题', attached: false }]
+    { ...layers[1], id: 'detached', category: '专题', attached: false },
+    { ...layers[1], id: 'simulation', category: '专题', group_id: 'task-group', group_name: '识别任务' }]
   assert.deepEqual(component.groups.value.map(group => group.category), ['建筑', '道路'])
-  props.filter = 'mine'
-  assert.deepEqual(component.groups.value.map(group => group.category), ['道路'])
+  props.filter = 'simulation'
+  assert.deepEqual(component.groups.value.map(group => group.category), ['遥感解译'])
+  assert.deepEqual(component.visibleLayers.value.map(layer => layer.id), ['simulation'])
+  props.filter = 'ordinary'
+  assert.deepEqual(component.groups.value.map(group => group.category), ['建筑', '道路'])
   assert.equal(component.folded.value.has('道路'), true)
 })
 

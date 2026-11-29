@@ -42,8 +42,11 @@ def create_app(storage=None, predictor=None, token=None, models=None):
     @app.get('/health')
     def health():
         available = any(item['available'] for item in models.list())
-        return {'ready': available, 'model_version': MODEL_VERSION, 'models': models.list(),
-                'device': str(models.device), 'error': '' if available else '没有可用模型', 'job_purge': True}
+        state = app.state.jobs.health()
+        error = (state['error'] or '推理队列未运行') if not all((state['worker_alive'], state['storage_ready'])) else ''
+        return {**state, 'ready': available and state['worker_alive'] and state['storage_ready'],
+                'model_version': MODEL_VERSION, 'models': models.list(), 'device': str(models.device),
+                'error': error or ('' if available else '没有可用模型'), 'job_purge': True}
 
     @app.get('/v1/models', dependencies=[Depends(authorize)])
     def model_list():
@@ -52,6 +55,9 @@ def create_app(storage=None, predictor=None, token=None, models=None):
     @app.post('/v1/jobs', status_code=202, dependencies=[Depends(authorize)])
     def submit(image: UploadFile, model_id: str = Form(default='fasterseg'),
                model_version: str | None = Form(default=None), idempotency_key: str | None = Header(default=None)):
+        state = app.state.jobs.health()
+        if not state['worker_alive'] or not state['storage_ready']:
+            raise HTTPException(503, state['error'] or '推理队列未运行')
         info = models.info(model_id)
         if info is None:
             raise HTTPException(422, '未知识别模型')
@@ -75,6 +81,8 @@ def create_app(storage=None, predictor=None, token=None, models=None):
             return app.state.jobs.add(data, idempotency_key, model_id)
         except ValueError as failure:
             raise HTTPException(409, str(failure)) from failure
+        except OSError as failure:
+            raise HTTPException(503, '任务写入失败，请稍后重试') from failure
 
     @app.get('/v1/jobs/{identity}', dependencies=[Depends(authorize)])
     def get_job(identity: str):
