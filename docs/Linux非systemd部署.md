@@ -115,6 +115,16 @@ uv sync --python 3.11 --locked --no-dev
 uv run --no-sync python scripts/download_models.py --model all
 ```
 
+如遇到网络下载问题可考虑使用网络代理：
+
+```bash
+# 替换为windows（wsl）或者本地代理端口的
+export http_proxy="http://172.31.48.1:7890"
+export https_proxy="http://172.31.48.1:7890"
+```
+
+
+
 构建前端：
 
 ```bash
