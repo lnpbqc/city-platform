@@ -5,6 +5,17 @@ import pytest
 from test_oem import prepare, success
 
 
+@pytest.mark.parametrize('ids', [None, 'task-id', 7, [{}], [[]], [1, 'task-id']])
+def test_bulk_task_deletion_rejects_invalid_ids(client, ids):
+    response = client.post('/api/oem/task-deletion-preview', json={'ids': ids})
+    assert response.status_code == 422, response.text
+    assert response.json()['code'] == 'OEM_TASK_SELECTION'
+    response = client.request('DELETE', '/api/oem/tasks', json={'ids': ids},
+        headers={'Idempotency-Key': 'invalid-selection'})
+    assert response.status_code == 422, response.text
+    assert response.json()['code'] == 'OEM_TASK_SELECTION'
+
+
 def wait_operation(client, response):
     assert response.status_code == 202, response.text
     identity = response.json()['id']
@@ -150,12 +161,13 @@ def test_withdraw_published_batch_cleans_pending_result_and_preserves_history(cl
         assert session.get(OemResult, second['id']).result_asset_id is None
 
 
-def test_bulk_task_deletion_is_idempotent_and_keeps_task_scopes_separate(client):
+@pytest.mark.parametrize('all_tasks', [False, True])
+def test_bulk_task_deletion_is_idempotent_and_keeps_task_scopes_separate(client, all_tasks):
     first, _ = prepare(client, '同名任务')
     second, _ = prepare(client, '同名任务', west=113.301)
     preview = client.post('/api/oem/task-deletion-preview', json={'ids': [first['id'], second['id']]}).json()
     assert preview['task_count'] == 2 and preview['batch_count'] == 2
-    options = {'json': {'ids': preview['ids'], 'preview_token': preview['preview_token']}, 'headers': {'Idempotency-Key': 'bulk-delete'}}
+    options = {'json': {'ids': preview['ids'], 'all': all_tasks, 'preview_token': preview['preview_token']}, 'headers': {'Idempotency-Key': 'bulk-delete'}}
     response = client.request('DELETE', '/api/oem/tasks', **options)
     assert response.status_code == 202, response.text
     for record in response.json():

@@ -182,6 +182,18 @@ test('tree errors and empty groups remain distinct from overview failures', asyn
 
 const elements = (node, matches) => [node, ...(node.children ?? []).flatMap(child => elements(child, matches))].filter(matches)
 
+test('scanning existing files refreshes the visible asset tree', async t => {
+  const ctx = await setup(t)
+  ctx.state.changeTab('assets'); await flush()
+  assert.match(ctx.text(), /点位资产/)
+  list = async query => ({ items: [{ ...asset, id: 'discovered', name: '扫描发现的资产' }], total: 1, ...query })
+  const scan = elements(ctx.root, node => node.tagName === 'BUTTON' && text(node).trim() === '扫描已有文件')[0]
+  await scan.onClick(); await flush()
+  assert.equal(calls.writes, 1)
+  assert.match(ctx.text(), /扫描发现的资产/)
+  assert.doesNotMatch(ctx.text(), /点位资产/)
+})
+
 test('overview keeps four metrics with storage breakdown in collapsed details and labeled filters', async t => {
   const ctx = await setup(t)
   const cards = elements(ctx.root, node => node.class?.split(' ').includes('stat-card'))

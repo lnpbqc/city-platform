@@ -1795,7 +1795,7 @@ export function createMapController(
       let data: import('../layers/types').MapViewportResult | undefined
       let usedTiles = false
       let tileFailure = ''
-      if (entry.render?.status === 'succeeded' && entry.render.recipe === 'geojson-v5' && entry.render.url && typeof Worker !== 'undefined') {
+      if (entry.render?.status === 'succeeded' && entry.render.recipe === 'geojson-v6' && entry.render.url && typeof Worker !== 'undefined') {
         try {
           if (!entry.tiles) {
             const { TileViewport: Client } = await import('./tileViewport.ts')
@@ -2418,8 +2418,16 @@ export function createMapController(
     cancelDisplayFlight()
     stopAutoFrame()
     options.onCameraMove?.()
-    if (twoD) viewer.scene.morphTo2D(0.6)
-    else viewer.scene.morphTo3D(0.6)
+    const center = twoD ? groundAt(new Cartesian2(viewer.scene.canvas.clientWidth / 2, viewer.scene.canvas.clientHeight / 2)) : undefined
+    const height = viewer.camera.positionCartographic.height
+    if (twoD) viewer.scene.morphTo2D(0)
+    else viewer.scene.morphTo3D(0)
+    if (center) {
+      const point = Cartographic.fromCartesian(center)
+      viewer.camera.setView({ destination: Cartesian3.fromDegrees(CesiumMath.toDegrees(point.longitude), CesiumMath.toDegrees(point.latitude), height) })
+    }
+    viewer.scene.requestRender()
+    navigation(true)
   }
   function tilt() {
     stopAutoFrame()

@@ -106,6 +106,7 @@ watch([query, kind, source, status, sort, from, to], () => {
   clearTimeout(filterTimer); filterTimer = setTimeout(updateTreeQuery, 200)
 })
 async function refreshData() { treeRevision.value++; await refreshStats() }
+async function scanAssets() { await scan(); treeRevision.value++; emit('refresh') }
 async function confirmAssetDeletion() { await confirmDelete(); treeRevision.value++ }
 let sceneCountRequest: AbortController | undefined
 async function refreshSceneCount() {
@@ -334,7 +335,7 @@ watch(
             v-if="tab === 'assets'"
             class="secondary-button scan-button"
             :disabled="scanning || loading || backend !== 'online'"
-            @click="scan"
+            @click="scanAssets"
           >
             <LoaderCircle v-if="scanning" :size="14" class="spin" /><Files
               v-else

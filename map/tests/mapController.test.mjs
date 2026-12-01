@@ -1291,6 +1291,29 @@ test('time updates reuse dynamic entities, preserve zero, hide missing and keep 
   controller.destroy()
 })
 
+test('projection switches keep the viewed ground location instead of the global morph destination', t => {
+  const readings = []
+  const { controller } = setup('geojson', () => {}, value => readings.push(value))
+  const ground = { longitude: 113.37, latitude: 23.04, height: 0 }
+  viewer.scene.globe.pick = () => ground
+  const height = viewer.camera.positionCartographic.height
+  for (const [method, mode] of [['morphTo2D', 2], ['morphTo3D', 3]]) {
+    t.mock.method(viewer.scene, method, duration => {
+      if (duration > 0) viewer.camera.positionCartographic = { longitude: 0, latitude: 0, height: 30_000_000 }
+      viewer.scene.mode = mode
+      viewer.scene.morphComplete.fire()
+    })
+  }
+  t.mock.method(viewer.camera, 'setView', options => { viewer.camera.positionCartographic = options.destination })
+  controller.setMode(true)
+  assert.deepEqual(viewer.camera.positionCartographic, { ...ground, height })
+  assert.equal(readings.at(-1).camera.scene_mode, '2d')
+  controller.setMode(false)
+  assert.deepEqual(viewer.camera.positionCartographic, { ...ground, height })
+  assert.equal(readings.at(-1).camera.scene_mode, '3d')
+  controller.destroy()
+})
+
 test('navigation publishes the completed scene mode and skips intermediate morph cameras', () => {
   const readings = []
   const { controller } = setup('geojson', () => {}, value => readings.push(value))
@@ -2080,7 +2103,7 @@ test('cached viewport uses the same stable scale for PMTiles and restores cached
     }
     terminate() {}
   }
-  layer.render = { status: 'succeeded', key: 'ready', recipe: 'geojson-v5', url: '/test.pmtiles' }
+  layer.render = { status: 'succeeded', key: 'ready', recipe: 'geojson-v6', url: '/test.pmtiles' }
   await controller.load(layer)
   const scale = views[0].meters_per_pixel
   viewer.camera.positionCartographic.height *= 1.1
@@ -2982,7 +3005,7 @@ test('grouped tile roads pick original segments using the fixed render key', asy
   t.after(() => { controller.destroy(); globalThis.Worker = previousWorker })
   Object.assign(layer, { id: 'roads', name: 'Roads', category: '道路', source: '', asset_id: 'asset', asset_version: '1',
     object_count: 2, builtin: true, url: '/data-files/asset/data.geojson',
-    render: { status: 'succeeded', recipe: 'geojson-v5', profile: 'roads', key: 'a'.repeat(64), url: '/archive.pmtiles' } })
+    render: { status: 'succeeded', recipe: 'geojson-v6', profile: 'roads', key: 'a'.repeat(64), url: '/archive.pmtiles' } })
   let pickBody, hideBackground = false, selectedResource, selectedFeature
   const tileData = () => hideBackground ? {type:'FeatureCollection',features:[],truncated:false} : ({
     type: 'FeatureCollection', features: [{ type: 'Feature', id: 'displaygroup',
@@ -3049,7 +3072,7 @@ for (const reason of ['obsolete-recipe', 'tile-budget']) {
     t.after(() => { controller.destroy(); if (previousWorker === undefined) delete globalThis.Worker; else globalThis.Worker = previousWorker })
     Object.assign(layer, { id: 'roads', name: 'Roads', category: '道路', source: '', asset_id: 'asset', asset_version: '1',
       object_count: 1, builtin: true, url: '/data-files/asset/data.geojson',
-      render: { status: 'succeeded', profile: 'roads', recipe: reason === 'obsolete-recipe' ? 'geojson-v1' : 'geojson-v5',
+      render: { status: 'succeeded', profile: 'roads', recipe: reason === 'obsolete-recipe' ? 'geojson-v1' : 'geojson-v6',
         key: 'a'.repeat(64), url: '/archive.pmtiles' } })
     let workers = 0, views = 0
     globalThis.Worker = class {

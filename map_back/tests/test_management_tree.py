@@ -1,4 +1,44 @@
 from test_oem import prepare, success
+from datetime import datetime, timezone
+
+import pytest
+
+from app.database import SessionLocal
+from app.models import Asset
+
+
+def test_tree_dates_use_utc_for_counts_and_selection(client):
+    response = client.post('/api/layers/upload', data={'name': 'dated', 'type': 'geojson'},
+        files={'file': ('empty.geojson', b'{"type":"FeatureCollection","features":[]}')})
+    assert response.status_code == 201, response.text
+    identity = response.json()['asset_id']
+    with SessionLocal() as session:
+        session.get(Asset, identity).uploaded_at = datetime(2026, 11, 1, tzinfo=timezone.utc)
+        session.commit()
+    filters = {'source_kind': 'upload', 'from': '2026-11-01T08:00:00+08:00',
+               'to': '2026-11-01T08:00:00+08:00'}
+    tree = client.get('/api/management/tree', params={'kind': 'assets', **filters})
+    assert tree.status_code == 200, tree.text
+    assert sum(row['count'] for row in tree.json()['items']) == 1
+    preview = client.post('/api/management/selection-preview', json={'kind': 'assets',
+        'rules': [{'node': '', 'selected': True}], 'query': filters})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()['count'] == 1
+
+
+@pytest.mark.parametrize('filters', [
+    {'from': 'invalid'},
+    {'from': '2026-11-01T00:00:00'},
+    {'from': '2026-11-02T00:00:00Z', 'to': '2026-11-01T00:00:00Z'},
+])
+def test_tree_rejects_invalid_date_filters(client, filters):
+    response = client.get('/api/management/tree', params={'kind': 'assets', **filters})
+    assert response.status_code == 422, response.text
+    assert response.json()['code'] == 'VALIDATION_ERROR'
+    response = client.post('/api/management/selection-preview', json={'kind': 'assets',
+        'rules': [{'node': '', 'selected': True}], 'query': filters})
+    assert response.status_code == 422, response.text
+    assert response.json()['code'] == 'VALIDATION_ERROR'
 
 
 def test_independent_trees_use_provenance_and_include_unloaded_children(client):

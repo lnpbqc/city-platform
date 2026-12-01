@@ -481,7 +481,7 @@ onBeforeUnmount(() => {
   color: #687b93;
   min-width: 0;
 }
-.data-dialog input:not([type="file"]),
+.data-dialog input:not([type="file"]):not([type="checkbox"]),
 .data-dialog select {
   width: 100%;
   height: 38px;

@@ -102,6 +102,15 @@ test('XHR network failure has the shared client diagnostic code', async (t) => {
   await assert.rejects(uploading, (error) => error.code === 'NETWORK_ERROR' && error.traceId.startsWith('client-'))
 })
 
+test('upload rejects a successful HTTP response with invalid JSON', async (t) => {
+  const requests = xhrFixture(t)
+  const uploading = api.uploadLayer(new FormData())
+  requests[0].finish(200, '<html>proxy response</html>')
+  await assert.rejects(uploading, (error) => error instanceof api.ApiError
+    && error.code === 'INVALID_RESPONSE' && error.traceId === 'header-trace')
+  assert.equal(requests[0].onload, null)
+})
+
 test('upload limits API returns only the server response and forwards cancellation', async (t) => {
   const limits = { geojson_max_bytes: 1024 ** 3, zip_max_bytes: 10 * 1024 ** 3, zip_expanded_max_bytes: 20 * 1024 ** 3, zip_max_entries: 10000000 }
   const controller = new AbortController()

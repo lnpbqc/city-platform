@@ -135,7 +135,7 @@ def main():
         try:
             server = start()
             with httpx.Client(base_url=address, timeout=3600, trust_env=False) as client:
-                tiny = {'type': 'FeatureCollection', 'features': [{'type': 'Feature', 'geometry': {'type': 'Point', 'coordinates': [113, 23]}, 'properties': {'name': 'existing-poi'}}]}
+                tiny = {'type': 'FeatureCollection', 'features': [{'type': 'Feature', 'geometry': {'type': 'Point', 'coordinates': [113, 23]}, 'properties': {'name': 'existing-poi', 'object_type': 'poi'}}]}
                 result = client.post('/api/layers/upload', data={'name': '已有POI', 'type': 'geojson', 'category': 'POI'}, files={'file': ('poi.geojson', json.dumps(tiny))})
                 assert result.status_code == 201, result.text
                 old = result.json()

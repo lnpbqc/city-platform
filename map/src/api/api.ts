@@ -141,7 +141,16 @@ export function uploadLayer(body: FormData, options: UploadOptions = {}): Promis
       let result: unknown
       try { result = JSON.parse(xhr.responseText) } catch { /* Proxy errors may be plain text. */ }
       cleanup()
-      if (xhr.status >= 200 && xhr.status < 300) { publishApiEvent({ reachable: true }); resolve(result as LayerRecord) }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (result === undefined) {
+          const error = new ApiError('服务响应内容无法解析', 502, null, 'INVALID_RESPONSE', xhr.getResponseHeader('X-Trace-ID') || `client-${randomUUID()}`)
+          publishApiEvent({ reachable: true, error })
+          reject(error)
+          return
+        }
+        publishApiEvent({ reachable: true })
+        resolve(result as LayerRecord)
+      }
       else reject(responseError(xhr.status, result, xhr.getResponseHeader('X-Trace-ID') || ''))
     }
     xhr.onerror = xhr.ontimeout = () => { cleanup(); reject(networkError()) }

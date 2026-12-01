@@ -11,10 +11,11 @@ from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import FILES_DIR, STORAGE_DIR
+from app.cruds.transactions import reserve_writer
 from app.models import Asset, AssetVersion, Layer, Scene, SceneAssetReference
 from app.errors import ApiProblem
 from app.services.asset_metadata import build_metadata
@@ -28,8 +29,7 @@ TILES_HEIGHT_FIELDS = {"tiles_height_offset_m", "tiles_ground_anchor", "tiles_al
 
 def lock_catalog(session: Session):
     # Reserve SQLite's writer before checking references or creating new ones.
-    if not session.in_transaction():
-        session.execute(text("BEGIN IMMEDIATE"))
+    reserve_writer(session)
 
 
 def valid_identity(identity: str):
@@ -432,7 +432,8 @@ def version_record(asset: Asset, version: AssetVersion):
 def bind_asset_version(session: Session, layer: Layer, asset_id: str | None, replace=False, *, url=None):
     if asset_id is None:
         layer.asset_version = None
-    elif (reference := geojson_version_parts(layer.url if url is None else url)) and reference[0] == asset_id:
+    elif (reference := (geojson_version_parts(layer.url if url is None else url)
+                        or calibrated_parts(layer.url if url is None else url))) and reference[0] == asset_id:
         layer.asset_version = reference[1]
     elif replace or layer.asset_id != asset_id or layer.asset_version is None:
         layer.asset_version = session.get(Asset, asset_id).current_version

@@ -56,3 +56,10 @@ test('POI names skip invalid earlier fields and require place semantics', () => 
   assert.equal(displayKind(geometry, { amenity: 'cafe', name: 'Go Vegan' }), 'poi')
   assert.equal(displayKind(geometry, { name: 'Go Vegan' }), 'point')
 })
+
+test('structured highway properties do not become scalar place or road tags', () => {
+  const point = { type: 'Point', coordinates: [121, 24] }
+  const line = { type: 'LineString', coordinates: [[121, 24], [122, 24]] }
+  assert.equal(displayKind(point, { highway: ['bus_stop'], name: '站点' }), 'point')
+  assert.equal(displayKind(line, { highway: ['primary'] }), 'geometry')
+})

@@ -53,7 +53,8 @@ def classify(geometry, properties):
     if kind in ('Point', 'MultiPoint'):
         semantic = any(isinstance(properties.get(key), str) and properties[key].strip() for key in POI_KEYS)
         named_category = any(properties.get(key) for key in ('category', '类别', '類別', 'fclass')) and poi_style(properties, 0)['category'] != '其他'
-        place = semantic or named_category or properties.get('highway') in POINT_HIGHWAYS or properties.get('object_type') == 'poi'
+        highway = properties.get('highway')
+        place = semantic or named_category or (isinstance(highway, str) and highway in POINT_HIGHWAYS) or properties.get('object_type') == 'poi'
         return 'poi' if place and poi_name(properties) else 'point'
     if kind in ('LineString', 'MultiLineString'):
         road = str(properties.get('highway') or properties.get('fclass') or '').lower() in RANK
@@ -75,7 +76,8 @@ def point_weight(properties):
 def point_style(properties, kind, mpp):
     if kind == 'poi':
         tags = properties
-        if properties.get('highway') in POINT_HIGHWAYS and not any(properties.get(key) for key in POI_KEYS):
+        highway = properties.get('highway')
+        if isinstance(highway, str) and highway in POINT_HIGHWAYS and not any(properties.get(key) for key in POI_KEYS):
             tags = {**properties, 'category': '交通'}
         return poi_style(tags, mpp)
     return {'eligible': True, 'priority': 0, 'name': '', 'category': '其他'}

@@ -20,7 +20,10 @@ router = APIRouter(prefix='/api/oem', tags=['oem'])
 
 
 def task_deletion_set(session, body):
-    ids = list(dict.fromkeys(body.get('ids', [])))
+    ids = body.get('ids', [])
+    if not isinstance(ids, list) or not all(isinstance(value, str) for value in ids):
+        raise ApiProblem(422, 'OEM_TASK_SELECTION', '请选择要删除的任务')
+    ids = list(dict.fromkeys(ids))
     if body.get('all'):
         ids = list(session.scalars(select(OemTask.id).order_by(OemTask.id)))
     if not ids or not all(isinstance(value, str) for value in ids):
@@ -49,7 +52,10 @@ def delete_tasks(body: dict, session: SessionDep,
                  idempotency_key: str = Header(min_length=1, max_length=120)):
     from app.services.oem.management import output, schedule, management_queue
     reserve_writer(session)
-    ids = sorted(set(body.get('ids', [])))
+    ids = body.get('ids', [])
+    if not isinstance(ids, list) or not all(isinstance(value, str) for value in ids):
+        raise ApiProblem(422, 'OEM_TASK_SELECTION', '请选择要删除的任务')
+    ids = sorted(set(ids))
     previous = [session.scalar(select(OemOperation).where(OemOperation.key == f'{idempotency_key}:{identity}')) for identity in ids]
     if previous and all(previous):
         return [output(record) for record in previous]

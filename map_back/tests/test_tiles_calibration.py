@@ -121,6 +121,29 @@ def test_calibration_detects_conflicts_and_rejects_nonrigid_matrix(client):
     assert sorted(statuses) == [201, 409]
 
 
+def test_registering_legacy_tiles_keeps_the_requested_version(client):
+    from app.models import AssetVersion
+    from app.services.assets import TILES_VERSIONS_DIR
+
+    layer, _ = prepare(client)
+    identity, number = layer['asset_id'], '0.9.0'
+    url = f'/api/assets/{identity}/versions/{number}/tiles/project/tileset.json'
+    shutil.copytree(FILES_DIR / identity, TILES_VERSIONS_DIR / identity / number)
+    with SessionLocal() as session:
+        base = session.get(AssetVersion, (identity, layer['asset_version']))
+        session.add(AssetVersion(asset_id=identity, version=number, entry_url=url, tiles_calibrated=True,
+            byte_size=base.byte_size, file_count=base.file_count, file_manifest=base.file_manifest, bounds=base.bounds))
+        session.commit()
+    created = client.post('/api/layers', json={'name': '固定旧校准版本', 'type': '3dtiles', 'url': url})
+    assert created.status_code == 201, created.text
+    assert created.json()['asset_version'] == number
+    assert created.json()['url'] == url
+    updated = client.patch('/api/layers/' + created.json()['id'], json={
+        'name': '切回当前版本', 'type': '3dtiles', 'url': layer['url']})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()['asset_version'] == layer['asset_version']
+
+
 def test_legacy_current_package_can_be_copied_and_updated(client, monkeypatch):
     from app.models import Asset, AssetVersion, Layer
     from app.services.assets import TILES_VERSIONS_DIR

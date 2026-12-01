@@ -23,10 +23,12 @@ export function displayKind(geometry: GeometryDocument | null | undefined, prope
     const category = ['category', '类别', '類別', 'fclass'].map(key => properties[key]).find(value => typeof value === 'string' && value.trim()) || ''
     const named = /餐饮|餐飲|restaurant|cafe|food|bar|pub|住宿|hotel|hostel|motel|guest_house|医疗|醫療|hospital|clinic|pharmacy|doctors|dentist|教育|school|university|college|kindergarten|library|交通|parking|station|bus|fuel|airport|购物|購物|商|mall|supermarket|convenience|shop|文旅|景点|景點|attraction|museum|viewpoint|park|garden|artwork|historic|memorial|monument|公共|police|fire_station|post_office|townhall|community_centre|toilets|drinking_water|waste|recycling/i.test(String(category))
     return poiKeys.some(key => typeof properties[key] === 'string' && String(properties[key]).trim())
-      || named || properties.object_type === 'poi' || pointHighways.has(String(properties.highway)) ? 'poi' : 'point'
+      || named || properties.object_type === 'poi' || typeof properties.highway === 'string' && pointHighways.has(properties.highway) ? 'poi' : 'point'
   }
-  if (geometry.type === 'LineString' || geometry.type === 'MultiLineString')
-    return roadValues.has(String(properties.highway || properties.fclass || '').toLowerCase()) || properties.object_type === 'road' ? 'road' : 'geometry'
+  if (geometry.type === 'LineString' || geometry.type === 'MultiLineString') {
+    const highway = properties.highway || properties.fclass || ''
+    return typeof highway === 'string' && roadValues.has(highway.toLowerCase()) || properties.object_type === 'road' ? 'road' : 'geometry'
+  }
   return 'geometry'
 }
 

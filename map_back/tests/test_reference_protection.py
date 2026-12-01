@@ -4,11 +4,12 @@ from threading import Event
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from app.services import assets
 from app.services import scenes
 from app.services.builtin_assets import builtin_asset_files, builtin_asset_id, ensure_builtin_assets
-from app.database import FILES_DIR, SessionLocal
+from app.database import FILES_DIR, SessionLocal, engine
 from test_scenes import draft, layer_state, upload
 
 
@@ -17,6 +18,20 @@ from test_scenes import draft, layer_state, upload
 @pytest.fixture
 def reference_client(client):
     return client
+
+
+def test_catalog_lock_reserves_writer_after_an_existing_read(reference_client):
+    with SessionLocal() as session:
+        session.execute(text('SELECT 1'))
+        assets.lock_catalog(session)
+        with engine.connect() as competing:
+            competing.exec_driver_sql('PRAGMA busy_timeout=1')
+            try:
+                with pytest.raises(OperationalError, match='locked'):
+                    competing.exec_driver_sql('BEGIN IMMEDIATE')
+            finally:
+                competing.rollback()
+                competing.exec_driver_sql('PRAGMA busy_timeout=30000')
 
 
 

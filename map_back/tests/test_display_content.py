@@ -19,6 +19,22 @@ def upload(client, features, category='生活设施'):
     return response.json()
 
 
+def test_structured_highway_properties_remain_valid_geojson(client):
+    layer = upload(client, [
+        feature('Point', [121.5, 25], highway=['bus_stop'], name='数组属性'),
+        feature('Point', [121.51, 25], highway={'kind': 'bus_stop'}, amenity='cafe', name='对象属性'),
+    ])
+    assert layer['display_summary'] == dict(poi=1, point=1, road=0, geometry=0, empty=0, normalized=0)
+    reference = dict(layer_id=layer['id'], asset_id=layer['asset_id'], version=layer['asset_version'])
+    response = client.post('/api/map/viewport', json=dict(**reference,
+        bbox=[121.4, 24.9, 121.6, 25.1], width=640, height=480, meters_per_pixel=1))
+    assert response.status_code == 200, response.text
+    assert [row['properties']['name'] for row in response.json()['features']] == ['对象属性']
+    objects = client.get('/api/objects', params=reference).json()['items']
+    assert {row['name']: row['properties']['highway'] for row in objects} == {
+        '数组属性': ['bus_stop'], '对象属性': {'kind': 'bus_stop'}}
+
+
 def test_mixed_content_summary_is_independent_of_category(client):
     layer = upload(client, [
         feature('Point', [121.5, 25], amenity='restaurant', name='餐饮'),

@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+from datetime import datetime, timezone
 
 from sqlalchemy import func, or_, select
 
@@ -58,11 +59,20 @@ def query_for(kind, scope, filters):
         if filters.get('source_kind'):
             statement = statement.where(Asset.source_kind == filters['source_kind'])
         created = func.coalesce(Asset.uploaded_at, Asset.discovered_at)
+        times = {}
         for key, comparison in (('from', created.__ge__), ('to', created.__le__)):
             if filters.get(key):
-                from datetime import datetime
-                value = datetime.fromisoformat(filters[key].replace('Z', '+00:00')).replace(tzinfo=None)
+                try:
+                    value = datetime.fromisoformat(filters[key].replace('Z', '+00:00'))
+                    if value.utcoffset() is None:
+                        raise ValueError('时间必须带时区')
+                    value = value.astimezone(timezone.utc).replace(tzinfo=None)
+                except (ValueError, OverflowError) as error:
+                    raise ApiProblem(422, 'VALIDATION_ERROR', '日期必须为带时区的有效时间') from error
+                times[key] = value
                 statement = statement.where(comparison(value))
+        if 'from' in times and 'to' in times and times['from'] > times['to']:
+            raise ApiProblem(422, 'VALIDATION_ERROR', 'from 不能晚于 to')
     if scope.get('origin'):
         statement = statement.where(origin if scope['origin'] == 'simulation' else ~origin)
     if scope.get('task_id'):
