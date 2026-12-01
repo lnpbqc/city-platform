@@ -37,7 +37,7 @@ pnpm dev --port 5173 --strictPort
 
 ## OEM 遥感解译
 
-仿真推演入口支持地图圈选或上传影像定位、独立模型推理、原图／结果同步对比，以及发布到任务专属八类图层。任务与批次可删除，撤回批次会重建成果。“我的数据”分别以图层树和资产树管理。首次安装按平台选择完整手册：[Windows](docs/部署说明.md)、[Linux systemd](docs/Linux-systemd部署.md)、[Linux 非 systemd](docs/Linux非systemd部署.md)。
+仿真推演入口支持地图圈选或上传影像定位、独立模型推理、原图／结果同步对比，以及发布到任务专属八类图层。任务与批次可删除，撤回批次会重建成果。“我的数据”分别以图层树和资产树管理。**首次安装按平台选择完整手册**：[Windows](docs/部署说明.md)、[Linux systemd](docs/Linux-systemd部署.md)、[Linux 非 systemd](docs/Linux非systemd部署.md)。
 
 首次安装并配置 OEM 后，日常在项目根目录启动独立服务，再照常启动前后端：
 

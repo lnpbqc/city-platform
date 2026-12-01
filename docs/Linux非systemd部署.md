@@ -169,7 +169,7 @@ sudo apt-get install -y libcap2-bin
 sudo setcap cap_net_bind_service=+ep /usr/bin/caddy
 ```
 
-本路线由 Supervisor 管理 Caddy。如果安装包启动了默认 Caddy，请先停止那个实例；容器内已由其他用途占用 80 时先处理冲突。
+本路线由 Supervisor 管理 Caddy。以下命令校验配置并启动服务：
 
 ```bash
 caddy validate --config "$CITY_DEPLOY_DIR/Caddyfile" --adapter caddyfile
@@ -221,7 +221,7 @@ bash deploy/city.sh restart
 
 以下步骤按顺序执行；任一步失败，处理成功后再继续。
 
-### 4.1 恢复环境、停止应用、备份
+### 4.1 恢复环境、停止应用
 
 ```bash
 source "$HOME/.config/city/deploy.env"
@@ -229,10 +229,7 @@ source "$CITY_CONDA_BASE/etc/profile.d/conda.sh"
 conda activate "$CITY_ENV_PREFIX"
 cd "$CITY_REPO"
 bash deploy/city.sh stop
-python deploy/configure.py backup
 ```
-
-备份命令输出完整备份目录；包含配置、当前代码版本、后端存储、切片工作目录及 OEM 存储。自定义数据目录时按[备份与恢复](部署运维参考.md#备份与恢复)核对范围。
 
 ### 4.2 拉取代码、检查配置
 
