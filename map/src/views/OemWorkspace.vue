@@ -10,6 +10,7 @@ import UiTooltip from '../components/common/UiTooltip.vue'
 import OemPreparationProgress from '../oem/OemPreparationProgress.vue'
 import OemImageRegistration from '../oem/OemImageRegistration.vue'
 import OemOperations from '../oem/OemOperations.vue'
+import OemAreaStatistics from '../oem/OemAreaStatistics.vue'
 import { readMapView, type CameraState } from '../map/mapNavigation'
 import type { GeometryDocument } from '../layers/types'
 import BasemapSwitcher from '../components/map/BasemapSwitcher.vue'
@@ -474,7 +475,7 @@ onBeforeUnmount(() => { mounted = false; generation++; comparisonRequest++; clea
           <p v-if="batchPublished && publishedContribution" class="hint">地图使用：{{ modelName(publishedContribution.model_id) }}</p>
           <div v-if="selectedGroup?.layers.length" class="published-links"><button :class="batchPublished ? 'primary-button' : 'secondary-button'" @click="emit('viewTask', task!.id)">在地图查看</button><button class="secondary-button" @click="emit('manageTask', task!.id)">管理任务图层</button></div>
           <details class="result-downloads"><summary>下载成果</summary><div class="downloads"><a v-if="batch.status !== 'positioning'" :href="`/api/assets/${batch.input_asset_id}/download`" aria-label="下载原图 GeoTIFF">原图 GeoTIFF</a><span v-else class="download-disabled">原图 GeoTIFF</span><a v-if="resultAssetId" :href="`/api/assets/${resultAssetId}/download`" aria-label="下载分类 GeoTIFF">分类 GeoTIFF</a><span v-else class="download-disabled">分类 GeoTIFF</span><details v-if="selectedGroup?.layers.length" class="geojson-download"><summary>分类 GeoJSON</summary><div class="class-download-menu"><a v-for="layer in selectedGroup.layers" :key="layer.id" :href="`/api/assets/${layer.asset_id}/versions/${layer.asset_version}/geojson`" :aria-label="`下载${layer.name} GeoJSON`">{{ layer.name }}</a></div></details><span v-else class="download-disabled" title="发布到地图后生成分类 GeoJSON">分类 GeoJSON</span><a v-if="batch.original_asset_id" class="uploaded-original" :href="`/api/assets/${batch.original_asset_id}/download`">原始上传文件</a></div><p class="hint">分类 GeoTIFF 对应所选结果；GeoJSON 在发布后生成，包含地图当前合并成果。</p></details>
-          <details v-if="statistics"><summary>{{ scope === 'group' ? '图层组' : '所选结果' }}面积与占比</summary><div v-for="item in statistics" :key="item.id" class="class-stat"><i :style="{ background: item.color }" /><span>{{ item.name }}<small>{{ ((item.area_m2 ?? 0) / 1e6).toFixed(4) }} km² · {{ ((item.ratio ?? 0) * 100).toFixed(1) }}%</small></span></div></details>
+          <OemAreaStatistics v-if="statistics" :statistics="statistics" :scope="scope" />
           </section>
         </template>
         <section class="oem-block"><div class="list-title"><h2>已添加范围</h2><span>{{ batches.length }} 批</span></div>
