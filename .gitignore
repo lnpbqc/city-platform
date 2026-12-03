@@ -26,3 +26,8 @@ __pycache__/
 /待办/
 /output/
 /.city-run/
+
+# Local credentials; keep examples in version control.
+.env
+.env.*
+!.env.example

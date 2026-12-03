@@ -20,8 +20,8 @@ import { getScene, saveScene } from './api/api'
 import type { SceneRecord } from './workspace/sceneTypes'
 import { mapViewURL, readWorkspaceAddress, workspaceError, workspaceParams, workspaceURL, type WorkspaceAddress, type WorkspaceCapture, type WorkspaceState } from './router/workspaceState'
 import { useLayerCatalog } from './composables/useLayerCatalog'
-import { readWorkspacePage, type WorkspacePage } from './router/workspaceRoute'
-import type { MapView } from './map/mapNavigation'
+import { isDrainageRoute, readWorkspacePage, type WorkspacePage } from './router/workspaceRoute'
+import type { CameraState, MapView } from './map/mapNavigation'
 import type { MapController } from './map/mapController'
 import type { AssetRecord, LayerInput, LayerRecord, MapLayer } from './layers/types'
 import { defaultCampus, type CampusKey } from './map/campuses'
@@ -30,7 +30,11 @@ const MapWorkspace = defineAsyncComponent(
   () => import('./views/MapWorkspace.vue'),
 )
 const OemWorkspace = defineAsyncComponent(() => import('./views/OemWorkspace.vue'))
+const DrainageWorkspace = defineAsyncComponent(() => import('./views/DrainageWorkspace.vue'))
 const page = ref(readWorkspacePage(window.location.hash))
+const drainageActive = ref(isDrainageRoute(window.location.hash))
+const drainageVisited = ref(drainageActive.value)
+const drainageCamera = ref<CameraState | null>(null)
 const mapVisited = ref(page.value === 'map')
 const simulationVisited = ref(page.value === 'simulation')
 interface WorkspaceView {
@@ -107,6 +111,11 @@ const registeredCount = computed(
 )
 
 function synchronizePage() {
+  const nextDrainage = isDrainageRoute(window.location.hash)
+  if (nextDrainage && !drainageActive.value && mapView.value?.isReady())
+    drainageCamera.value = mapView.value.captureView().camera
+  drainageActive.value = nextDrainage
+  if (nextDrainage) drainageVisited.value = true
   const next = readWorkspacePage(window.location.hash)
   if (page.value === next) return
   page.value = next
@@ -378,8 +387,10 @@ addressChanged()
       @delete-record="removeRecord"
       @refresh="refreshCatalog"
     />
-    <OemWorkspace v-if="simulationVisited" v-show="page === 'simulation'"
-      :active="page === 'simulation'" :backend="backend" @published="statsRevision++; refreshCatalog()" @view-task="viewTaskLayers" @manage-task="manageTaskLayers" />
+    <OemWorkspace v-if="simulationVisited" v-show="page === 'simulation' && !drainageActive"
+      :active="page === 'simulation' && !drainageActive" :backend="backend" @published="statsRevision++; refreshCatalog()" @view-task="viewTaskLayers" @manage-task="manageTaskLayers" />
+    <DrainageWorkspace v-if="drainageVisited" v-show="page === 'simulation' && drainageActive"
+      :active="page === 'simulation' && drainageActive" :backend="backend" :layers="layers" :initial-camera="drainageCamera" />
     <WorkspaceHeader
       :page="page"
       :count="registeredCount"

@@ -67,6 +67,7 @@ import { poiCategory, poiIcon, poiName, pointStyle, roadLevel, roadDisplayLevel 
 import { layoutPois, type PoiPlacement } from './poiLayout.ts'
 import { calibrationFrame, calibrationMatrix } from './tilesCalibration.ts'
 import type { TilesCalibrationOffsets } from './tilesCalibrationTypes.ts'
+import type { DrainageOverlay } from '../drainage/mapOverlay.ts'
 
 type Resource = GeoJsonDataSource | Cesium3DTileset
 type ModelPick = {
@@ -205,6 +206,7 @@ export function createMapController(
     viewer.scene.requestRender()
   }
   let active = true
+  const drainageOverlays = new Set<DrainageOverlay>()
   let activityVersion = 0
   const tileCache = tilesCacheSettings(import.meta.env ?? {})
   let tileGeneration = 0
@@ -2004,6 +2006,7 @@ export function createMapController(
   function setActive(value: boolean) {
     if (!alive || active === value) return
     active = value
+    for (const overlay of drainageOverlays) overlay.setActive(value)
     viewer.useDefaultRenderLoop = active
     ++activityVersion
     if (active) releaseOutside()
@@ -2458,6 +2461,8 @@ export function createMapController(
   }
   function destroy() {
     if (!alive) return
+    for (const overlay of drainageOverlays) overlay.destroy()
+    drainageOverlays.clear()
     endTilesCalibration(true)
     stopAutoFrame()
     cancelAreaSelection()
@@ -2485,6 +2490,14 @@ export function createMapController(
     viewer.destroy()
   }
   return {
+    async createDrainageOverlay() {
+      const { createDrainageOverlay } = await import('../drainage/mapOverlay.ts')
+      if (!alive) throw new Error('地图已关闭，请重新进入排水专题')
+      const overlay = createDrainageOverlay(viewer)
+      overlay.setActive(active)
+      drainageOverlays.add(overlay)
+      return overlay
+    },
     setImageOverlay,
     setImageControlPoints,
     setImageOverlayOpacity(value: number) {

@@ -425,6 +425,7 @@ onBeforeUnmount(() => { mounted = false; generation++; comparisonRequest++; clea
     <OemOperations ref="operationsView" :active="active" @changed="managementChanged" />
     <div v-if="route.page === 'home'" class="topic-grid">
       <button class="topic-card panel" @click="navigate('/simulation/oem')"><span class="topic-icon"><ScanLine :size="28" /></span><strong>OEM 遥感解译</strong><span>圈选卫星影像，识别八类地表。分批补充范围，保存为可查询的地图图层。</span><b>进入专题 →</b></button>
+      <a class="topic-card panel" href="#/simulation/drainage"><span class="topic-icon"><Layers :size="28" /></span><strong>城市暴雨 · 排水方案比选</strong><span>加载平台图层与排水数据包，对比集中、分散和灰绿四情景，回放输水过程与全寿命评价。当前为模拟演示。</span><b>进入专题 →</b></a>
     </div>
     <section v-else-if="route.page === 'tasks'" class="tasks-content panel">
       <form class="create-task" @submit.prevent="createTask"><label for="new-oem-name">新建识别任务</label><input id="new-oem-name" v-model="newName" maxlength="120" required placeholder="输入任务名称，可使用任意名称" /><button class="primary-button" :disabled="!canAct || !newName.trim()"><Plus :size="16" />新建并选择范围</button></form>
