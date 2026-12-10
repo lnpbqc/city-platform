@@ -36,7 +36,7 @@ function setup(t, options = {}) {
   })
   const controller = { async setBasemap(kind, settings) { calls.push(kind); annotationCalls.push(settings?.annotations); return options.switch ? options.switch(kind) : true } }
   const root = { children: [] }
-  const app = renderer.createApp(component, { controller, vectorAvailable: options.available ?? true })
+  const app = renderer.createApp(component, { controller, vectorAvailable: options.available ?? true, ...options.props })
   app.mount(root)
   t.after(() => app.unmount())
   const trigger = () => find(root, node => node.props?.class === 'stack-trigger')
@@ -151,6 +151,24 @@ test('saved annotation choices restore with the saved basemap', async t => {
   await flush()
   assert.deepEqual(restored.annotationCalls, [false])
   assert.equal(restored.checkbox('vector').props.checked, false)
+})
+
+test('the docked topic reads map preferences but keeps its changes local', async t => {
+  const values = new Map([[settings.basemapStorageKey, 'vector']])
+  settings.saveAnnotations({ setItem: (key, value) => values.set(key, value) }, 'vector', false)
+  const ctx = setup(t, { values, props: { docked: true, persist: false } })
+  await flush()
+  assert.deepEqual(ctx.calls, ['vector'])
+  assert.deepEqual(ctx.annotationCalls, [false])
+  assert.equal(ctx.trigger(), undefined)
+  assert.equal(ctx.card('imagery').props.tabindex, 0)
+  await ctx.checkbox('imagery').props.onChange({ target: { checked: true } })
+  await ctx.checkbox('vector').props.onChange({ target: { checked: true } })
+  await ctx.card('imagery').props.onClick()
+  await nextTick()
+  assert.equal(ctx.card('imagery').props['aria-pressed'], true)
+  assert.equal(ctx.annotationCalls.at(-1), true)
+  assert.deepEqual(ctx.values, values)
 })
 
 test('missing key disables annotations', async t => {

@@ -38,6 +38,22 @@ def test_request_validation_is_json_serializable_and_preserves_legacy_errors(cli
     assert body["trace_id"] == response.headers["X-Trace-ID"]
 
 
+def test_main_app_registers_drainage_and_distinguishes_design_from_event_rain(client):
+    assert client.get("/api/drainage/model").status_code == 200
+    response = client.post("/api/drainage/runs", json={
+        "model_id": "uploaded-network-assessment-v6", "package_id": "a" * 64,
+        "peak_rain_mm_h": 200, "rain_duration_min": 120, "analysis_years": 80,
+        "planning_options": {"design_rain_mm_h": 350},
+    })
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "VALIDATION_ERROR"
+    assert len(body["detail"]) == 1
+    assert body["detail"][0]["loc"] == ["body", "planning_options", "design_rain_mm_h"]
+    assert body["detail"][0]["input"] == 350
+    assert body["detail"][0]["ctx"]["le"] == 300
+
+
 @pytest.mark.parametrize(("status", "detail", "code"), [
     (400, "请求参数无效", "INVALID_ARGUMENT"),
     (409, {"message": "资产仍被引用", "references": [{"id": "one", "name": "图层"}]}, "ASSET_IN_USE"),

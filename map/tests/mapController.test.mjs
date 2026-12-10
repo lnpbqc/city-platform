@@ -326,7 +326,32 @@ mock.module('cesium', {
     BoundingSphere,
   },
 })
+mock.module('../src/drainage/mapOverlay.ts', { exports: {
+  createDrainageOverlay: () => ({
+    active: undefined, destroyed: false,
+    setActive(value) { this.active = value },
+    destroy() { this.destroyed = true },
+  }),
+} })
 const { createMapController } = await import('../src/map/mapController.ts')
+
+test('drainage overlay uses controller visibility and is released with its map', async () => {
+  const { controller } = setup()
+  controller.setActive(false)
+  const overlay = await controller.createDrainageOverlay()
+  assert.equal(overlay.active, false)
+  controller.setActive(true)
+  assert.equal(overlay.active, true)
+  controller.destroy()
+  assert.equal(overlay.destroyed, true)
+})
+
+test('a drainage overlay requested during map disposal cannot attach to a dead viewer', async () => {
+  const { controller } = setup()
+  const pending = controller.createDrainageOverlay()
+  controller.destroy()
+  await assert.rejects(pending, /地图已关闭/)
+})
 
 test('image registration overlays stay inside their rectangle even without a basemap', async () => {
   const { controller } = setup()

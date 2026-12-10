@@ -10,7 +10,7 @@ dependencies = [
   "numpy==1.26.4",
   "rasterio==1.4.3",
   "torch==2.7.1",
-  "pillow>=11,<12",
+  "pillow>=13,<14",
 ]
 
 [dependency-groups]

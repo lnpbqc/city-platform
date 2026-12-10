@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { MapController } from '../../map/mapController'
 import { readBasemap, saveBasemap, readAnnotations, saveAnnotations, type BasemapKind } from '../../map/basemapSetting'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   controller?: Pick<MapController, 'setBasemap'>
   vectorAvailable: boolean
-}>()
+  docked?: boolean
+  persist?: boolean
+}>(), { persist: true })
 const root = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
 const expanded = ref(false)
+const isExpanded = computed(() => props.docked || expanded.value)
 const selected = ref<BasemapKind>('imagery')
 const busy = ref<BasemapKind | null>(null)
 const options = [{ kind: 'imagery', label: '影像' }, { kind: 'vector', label: '矢量' }] as const
@@ -25,9 +28,11 @@ async function choose(kind: BasemapKind, labels = annotations.value[kind]) {
   try {
     if (await props.controller.setBasemap(kind, { annotations: props.vectorAvailable && labels }) && request === revision) {
       selected.value = kind
-      saveBasemap(storage(), kind)
       annotations.value[kind] = labels
-      saveAnnotations(storage(), kind, labels)
+      if (props.persist) {
+        saveBasemap(storage(), kind)
+        saveAnnotations(storage(), kind, labels)
+      }
     }
   } finally {
     if (request === revision) busy.value = null
@@ -39,7 +44,7 @@ async function changeAnnotations(kind: BasemapKind, event: Event) {
     if (selected.value === kind || busy.value === kind) await choose(kind, input.checked)
     else {
       annotations.value[kind] = input.checked
-      saveAnnotations(storage(), kind, input.checked)
+      if (props.persist) saveAnnotations(storage(), kind, input.checked)
     }
   }
   input.checked = annotations.value[kind]
@@ -56,7 +61,7 @@ function open() {
   void nextTick(() => root.value?.querySelector<HTMLButtonElement>(`[data-basemap="${selected.value}"]`)?.focus())
 }
 function keydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
+  if (props.docked || event.key !== 'Escape') return
   event.stopPropagation()
   expanded.value = false
   void nextTick(() => trigger.value?.focus())
@@ -72,16 +77,16 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="basemap-switcher" :class="{ expanded }" role="group" aria-label="底图切换"
+  <div ref="root" class="basemap-switcher" :class="{ expanded: isExpanded, docked }" role="group" aria-label="底图切换"
     :aria-busy="!!busy" @mouseenter="expanded = true" @mouseleave="expanded = false"
     @keydown="keydown" @focusout="focusout">
-    <button ref="trigger" class="stack-trigger" :aria-label="`展开底图选择，当前${selected === 'imagery' ? '影像' : '矢量'}`"
-      :aria-expanded="expanded" :aria-hidden="expanded" :tabindex="expanded ? -1 : 0" @click="open"></button>
+    <button v-if="!docked" ref="trigger" class="stack-trigger" :aria-label="`展开底图选择，当前${selected === 'imagery' ? '影像' : '矢量'}`"
+      :aria-expanded="isExpanded" :aria-hidden="isExpanded" :tabindex="isExpanded ? -1 : 0" @click="open"></button>
     <div v-for="option in options" :key="option.kind" class="basemap-card"
       :class="{ selected: selected === option.kind, behind: selected !== option.kind }">
     <button class="basemap-select"
       :data-basemap="option.kind" :aria-label="`选择${option.label}底图${option.kind === 'vector' && !vectorAvailable ? '，需配置地图服务' : ''}`"
-      :aria-pressed="selected === option.kind" :tabindex="expanded ? 0 : -1"
+      :aria-pressed="selected === option.kind" :tabindex="isExpanded ? 0 : -1"
       :disabled="!controller || option.kind === 'vector' && !vectorAvailable"
       :title="option.kind === 'vector' && !vectorAvailable ? '需配置天地图 Key 后使用' : `${option.label}底图`"
       @click="choose(option.kind)">
@@ -92,7 +97,7 @@ onBeforeUnmount(() => {
     </button>
     <label class="annotation-option" :title="vectorAvailable ? '显示道路名、地名，单独消耗天地图注记额度' : '需配置天地图 Key 后使用注记'">
       <input type="checkbox" :aria-label="`${option.label}显示注记`" :checked="annotations[option.kind]"
-        :disabled="!controller || !vectorAvailable" :tabindex="expanded ? 0 : -1"
+        :disabled="!controller || !vectorAvailable" :tabindex="isExpanded ? 0 : -1"
         @change="changeAnnotations(option.kind, $event)" />显示注记
     </label>
     </div>
@@ -125,4 +130,7 @@ onBeforeUnmount(() => {
 .expanded .stack-trigger { opacity: 0; pointer-events: none; }
 @media (max-width: 900px) { .basemap-switcher { right: 12px; } }
 @media (prefers-reduced-motion: reduce) { .basemap-card { transition: none; } }
+.basemap-switcher.docked { position: relative; inset: auto; z-index: auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; width: 100%; height: auto; padding: 3px; box-sizing: border-box; }
+.docked .basemap-card { position: relative; inset: auto; width: auto; height: 112px; min-width: 0; box-sizing: border-box; transform: none; }
+.docked .basemap-card.behind { transform: none; }
 </style>

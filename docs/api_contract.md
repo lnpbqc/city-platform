@@ -34,6 +34,8 @@
 | 场景 | `PUT /api/scenes/{id}`、`DELETE /api/scenes/{id}` | 带 `If-Match` 完整替换或删除 |
 | 收藏 | `GET /api/bookmarks`、`POST /api/bookmarks` | 地区、点位和工作区收藏 |
 | 收藏 | `PATCH /api/bookmarks/{id}`、`DELETE /api/bookmarks/{id}` | 改名或删除，保留关联场景和运行 |
+| 排水 | `GET /api/drainage/model`、`GET /api/drainage/packages`、`POST /api/drainage/packages` | 读取演示模型、列出或导入标准数据包 |
+| 排水 | `GET /api/drainage/runs`、`POST /api/drainage/runs`、`GET /api/drainage/runs/{id}` | 列出、计算或读取历史运行 |
 
 ## 通用规则
 
@@ -211,6 +213,15 @@ GeoJSON 对象 ID 由资产 ID、版本和原始 Feature 序号生成 UUID5；�
 推理服务 `GET /v1/models` 返回各模型可用状态；`POST /v1/jobs` 接收 image、model_id（默认 fasterseg）及可选 model_version。作业和产物均携带实际模型 ID/版本，幂等键不能跨模型复用；健康接口同时返回 models。两种模型共用单任务队列，按需切换，不自动替换用户选择的模型。
 
 独立服务地址和令牌通过主后端环境配置，跨机器无需共享磁盘；服务契约和状态恢复见 [OEM 服务说明](../oem_service/README.md)。
+
+## 排水仿真
+
+- `POST /api/drainage/packages` 以 multipart 字段 `file` 上传 ZIP，成功返回 `201` 和校验、修复记录。上传上限取全站 `MAP_UPLOAD_ZIP_MAX_MIB` 与 40 MiB 中的较小值，超限返回 `413`。排水包解压总量上限为 40 MiB，单个成员文件上限为 20 MiB。
+- `GET /api/drainage/packages/{id}/download` 下载原包，`GET /api/drainage/packages/{id}/prepared-download` 下载处理后的数据包。
+- `POST /api/drainage/runs` 接收 `package_id` 或固定版本的 `pipe_asset`（可同时指定 `node_asset`），并按所选模型读取降雨、设计和评价参数。四情景评价使用 `uploaded-network-assessment-v6`。计算成功返回 `201` 和运行记录。
+- `GET /api/drainage/runs/{id}` 读取运行结果，`GET /api/drainage/runs/{id}/download` 下载同一结果的 JSON。
+
+数据包结构和模型适用范围见[排水专题说明](排水专题说明.md)。
 
 ## 时序与工作区收藏
 

@@ -49,6 +49,14 @@ Invoke-RestMethod http://127.0.0.1:18745/health
 
 `ready` 应为 `true`；GPU 部署的 `device` 应为 `cuda:0`。停止服务：`.\oem_service\start.ps1 -Stop`。
 
+## 城市暴雨 · 排水方案比选
+
+启动平台前后端后，从「仿真推演」进入排水专题。上传标准 ZIP 后可查看数据校验和修复记录，计算集中／分散与灰色／灰绿四种情景，并查看三维回放、热点漫游和全寿命评价。计算与评价使用演示假设。
+
+- [专题操作](docs/功能说明.md#城市暴雨--排水方案比选)
+- [数据格式、结果与假设](docs/排水专题说明.md)
+- [台北信义和珠江新城示例](数据导入示例/排水专题/README.md)
+
 ## GeoJSON 自动切片
 
 启用自动切片需再启动一个 **WSL Linux 服务**。Windows 的 `start.ps1` 负责调用 WSL，与 Linux 的 `start.sh` 是同一个服务的两种启动入口。

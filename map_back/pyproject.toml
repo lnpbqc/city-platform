@@ -17,7 +17,7 @@ dependencies = [
   "httpx>=0.28,<1",
   "numpy>=2.2,<3",
   "rasterio==1.4.3",
-  "pillow>=11,<12",
+  "pillow>=13,<14",
 ]
 
 [dependency-groups]
