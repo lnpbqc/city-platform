@@ -16,8 +16,9 @@ export function nestedThematicGroups<T extends { group_id?: string | null; group
       visibility: count === 0 ? false : count === members.length ? true : 'mixed' as const }
   })
 }
-export function oemRoute(hash: string): { page: 'home' | 'tasks' | 'select' | 'compare'; taskId?: string; batchId?: string } {
+export function oemRoute(hash: string): { page: 'home' | 'flood' | 'tasks' | 'select' | 'compare'; taskId?: string; batchId?: string } {
   const parts = hash.replace(/^#\//, '').split('/')
+  if (parts[0] === 'simulation' && parts[1] === 'flood') return { page: 'flood' }
   if (parts[0] !== 'simulation' || parts[1] !== 'oem') return { page: 'home' }
   if (!parts[2]) return { page: 'tasks' }
   const taskId = decodeURIComponent(parts[2])
