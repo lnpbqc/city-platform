@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, ScanLine, Plus, Minus, Layers, RefreshCw, Trash2, FileImage, Map as MapIcon, Navigation2, LocateFixed, ChevronLeft, ChevronRight } from '@lucide/vue'
 import { v4 as randomUUID } from 'uuid'
 import { createMapController, type MapController } from '../map/mapController'
@@ -20,6 +20,7 @@ import * as api from '../oem/api'
 import type { OemTask, OemBatch, OemGroup, OemComparison, OemComparisonPane, DeletionPreview, OemOperation, TaskDeletionPreview, OemModel, OemModelId, OemResult, ResultChoicePreview } from '../oem/types'
 import OemComparisonView from '../oem/OemComparison.vue'
 
+const FloodWorkspace = defineAsyncComponent(() => import('../flood/FloodWorkspace.vue'))
 const props = defineProps<{ active: boolean; backend: string }>()
 const emit = defineEmits<{ published: []; viewTask: [id: string]; manageTask: [id: string] }>()
 const route = ref(oemRoute(window.location.hash))
@@ -200,7 +201,7 @@ async function loadPage() {
   comparisonRequest++; clearComparisonCache(); comparisonContext = ''; resultComparisons.value = {}; comparisonErrors.value = {}
   choicePreview.value = null
   controller.value?.setActive(props.active && route.value.page === 'select')
-  if (!props.active || route.value.page === 'home') { pageLoading.value = false; return }
+  if (!props.active || route.value.page === 'home' || route.value.page === 'flood') { pageLoading.value = false; return }
   try {
     const config = await api.getOemStatus()
     if (current !== generation) return
@@ -415,6 +416,8 @@ onBeforeUnmount(() => { mounted = false; generation++; comparisonRequest++; clea
 
 <template>
   <section class="oem-workspace" :class="{ 'has-map': route.page === 'select' }">
+    <FloodWorkspace v-if="route.page === 'flood' && active" />
+    <template v-if="route.page !== 'flood'">
     <header class="oem-heading">
       <button v-if="route.page !== 'home'" class="back" @click="navigate(route.page === 'tasks' ? '/simulation' : '/simulation/oem')"><ArrowLeft :size="16" />{{ route.page === 'tasks' ? '专题入口' : '任务列表' }}</button>
       <div><h1>{{ route.page === 'home' ? '仿真推演专题' : 'OEM 遥感解译' }}</h1><p>{{ route.page === 'home' ? '从地图选区到专题成果' : '卫星影像圈选 · 八类地表识别 · 分批补充成果' }}</p></div>
@@ -424,6 +427,7 @@ onBeforeUnmount(() => { mounted = false; generation++; comparisonRequest++; clea
     <p v-if="notice" role="status" class="oem-notice">{{ notice }}</p>
     <OemOperations ref="operationsView" :active="active" @changed="managementChanged" />
     <div v-if="route.page === 'home'" class="topic-grid">
+      <button class="topic-card panel" @click="navigate('/simulation/flood')"><span class="topic-icon"><Layers :size="28" /></span><strong>内涝风险</strong><span>按区域和暴雨情景查看街段积水深度与风险等级。</span><b>进入专题 →</b></button>
       <button class="topic-card panel" @click="navigate('/simulation/oem')"><span class="topic-icon"><ScanLine :size="28" /></span><strong>OEM 遥感解译</strong><span>圈选卫星影像，识别八类地表。分批补充范围，保存为可查询的地图图层。</span><b>进入专题 →</b></button>
       <a class="topic-card panel" href="#/simulation/drainage"><span class="topic-icon"><Layers :size="28" /></span><strong>城市暴雨 · 排水方案比选</strong><span>加载平台图层与排水数据包，对比集中、分散和灰绿四情景，回放输水过程与全寿命评价。当前为模拟演示。</span><b>进入专题 →</b></a>
     </div>
@@ -517,6 +521,7 @@ onBeforeUnmount(() => { mounted = false; generation++; comparisonRequest++; clea
       </template>
       <template v-else-if="pendingDeletion"><p>将删除“{{ pendingDeletion.name }}”中的当前批次，请先下载需要保留的原图与结果。</p><p>{{ pendingDeletion.published ? '撤回本批贡献，并按剩余批次原发布顺序重建；被覆盖的旧结果会重新出现。准备完成前保留当前地图成果。' : '取消相关推理，清理无引用影像和结果。' }}</p><p>清理 {{ pendingDeletion.cleanup_assets.length }} 份无引用资产，保留 {{ pendingDeletion.retained_assets.length }} 份历史引用资产。</p></template>
     </ConfirmDialog>
+    </template>
   </section>
 </template>
 
