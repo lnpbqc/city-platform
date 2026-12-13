@@ -34,6 +34,7 @@ const props = defineProps<{
   orderError: string
   allowCalibration?: boolean
   focusTaskId?: string
+  focusCategory?: string
   blockedTilesAsset?: string
 }>()
 const emit = defineEmits<{
@@ -44,6 +45,7 @@ const emit = defineEmits<{
   toggle: [layer: MapLayer]
   load: [layer: MapLayer]
   locate: [layer: MapLayer]
+  previewBuilding: [layer: MapLayer]
   remove: [layer: MapLayer]
   opacity: [layer: MapLayer, value: number]
   roadMaxLevel: [layer: MapLayer, value: number]
@@ -60,12 +62,16 @@ const managedLayers = computed(() => props.layers.filter(layer => layer.id !== '
   && layerOrigin(layer) === (props.filter === 'simulation' ? 'simulation' : 'ordinary')))
 const visibleLayers = computed(() => managedLayers.value.filter(layer =>
   `${layer.name} ${layer.category} ${layer.group_name ?? ''}`.toLowerCase().includes(search.value.toLowerCase())))
+function groupCategory(layer: MapLayer) {
+  return layer.group_id && props.filter === 'simulation' ? '遥感解译' : layer.category
+}
 const groups = computed(() => {
   const rows = props.filter === 'simulation'
-    ? [{ category: '遥感解译', layers: visibleLayers.value }]
+    ? [...new Set(visibleLayers.value.map(groupCategory))]
+      .map(category => ({ category, layers: visibleLayers.value.filter(layer => groupCategory(layer) === category) }))
     : layerGroups(visibleLayers.value)
   return rows.filter(group => group.layers.length).map(group => {
-    const members = managedLayers.value.filter(layer => props.filter === 'simulation' || layer.category === group.category)
+    const members = managedLayers.value.filter(layer => groupCategory(layer) === group.category)
     const count = members.filter(layer => layer.visible).length
     return { ...group, regions: nestedThematicGroups(group.layers), visibility: count === 0 ? false : count === members.length ? true : 'mixed' as const }
   })
@@ -76,7 +82,7 @@ function toggleRegionVisibility(id: string) {
   for (const layer of members) if (layer.visible !== visible) emit('toggle', layer)
 }
 function toggleGroupVisibility(category: string) {
-  const members = managedLayers.value.filter(layer => props.filter === 'simulation' || layer.category === category)
+  const members = managedLayers.value.filter(layer => groupCategory(layer) === category)
   const visible = !members.some(layer => layer.visible)
   for (const layer of members) if (layer.visible !== visible) emit('toggle', layer)
 }
@@ -94,6 +100,12 @@ watch([() => props.focusTaskId, () => props.layers], () => {
   if (!props.focusTaskId) return
   folded.value.delete('遥感解译')
   for (const layer of props.layers) if (layer.task_id === props.focusTaskId && layer.group_id) folded.value.delete(`region:${layer.group_id}`)
+})
+watch(() => props.focusCategory, category => {
+  if (category) {
+    search.value = ''
+    folded.value.delete(category)
+  }
 })
 function toggleGroup(category: string) {
   if (folded.value.has(category)) folded.value.delete(category)
@@ -168,7 +180,7 @@ function toggleGroup(category: string) {
             v-if="folded.has(group.category)"
             :size="14"
           /><ChevronDown v-else :size="14" /><ScanLine v-if="filter === 'simulation'" :size="15" aria-hidden="true" /><span>{{ group.category }}</span
-          ><span>{{ group.layers.length }} {{ filter === 'simulation' ? '类' : '层' }}</span>
+          ><span>{{ group.layers.length }} {{ filter === 'simulation' && group.regions.length ? '类' : '层' }}</span>
         </button>
         <UiTooltip :text="group.visibility === 'mixed' ? '部分可见，点击隐藏整组' : group.visibility ? '隐藏整组' : '显示整组'">
           <button class="group-visibility icon-button" type="button"
@@ -193,6 +205,7 @@ function toggleGroup(category: string) {
             @toggle="emit('toggle', layer)"
             @load="emit('load', layer)"
             @locate="emit('locate', layer)"
+            @preview-building="emit('previewBuilding', layer)"
             @remove="emit('remove', layer)"
             @opacity="emit('opacity', layer, $event)"
             @road-max-level="emit('roadMaxLevel', layer, $event)"

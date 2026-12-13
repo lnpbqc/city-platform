@@ -4,7 +4,7 @@
 
 | 平台 | 完整手册 |
 | --- | --- |
-| Windows | [Windows 部署](../docs/部署说明.md) |
+| Windows | [Windows 部署](../docs/windows部署说明.md) |
 | Linux systemd | [systemd 部署](../docs/Linux-systemd部署.md) |
 | Linux Docker／非 systemd | [非 systemd 部署](../docs/Linux非systemd部署.md) |
 

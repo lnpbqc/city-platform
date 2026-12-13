@@ -9,8 +9,9 @@ import pytest
 
 
 @pytest.mark.parametrize('scenario', ['foreign-stop', 'foreign-start', 'reused-pid', 'own-stop', 'legacy-stop', 'stale-start'])
-def test_start_script_verifies_instance_identity(tmp_path, scenario):
-    executable = shutil.which('powershell.exe')
+@pytest.mark.parametrize('shell', ['powershell.exe', 'pwsh.exe'])
+def test_start_script_verifies_instance_identity(tmp_path, scenario, shell):
+    executable = shutil.which(shell)
     if os.name != 'nt' or not executable:
         pytest.skip('Windows PowerShell required')
     root = tmp_path / 'service'

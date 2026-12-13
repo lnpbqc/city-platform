@@ -1608,6 +1608,29 @@ test('explicit building height extrudes above terrain while ordinary or invalid 
   controller.destroy()
 })
 
+test('published building height draws a white model and can switch to a flat footprint', async () => {
+  const { controller, layer } = setup()
+  Object.assign(layer, { category: '建筑轮廓与高度', source: 'Pix2Poly WHU · RS3DAda' })
+  const data = new GeoJsonDataSource()
+  data.entities.values = [{ polygon: {}, properties: new PropertyBag({ model_height_estimate_m: 21 }) }]
+  const loading = controller.load(layer)
+  geoRequest.resolve(data)
+  await loading
+  assert.equal(data.entities.values[0].polygon.height.getValue(), 33)
+  assert.equal(data.entities.values[0].polygon.material.color.toCssColorString(),
+    Color.fromCssColorString('#dce6f3').toCssColorString())
+
+  geoRequest = deferred()
+  layer.flatBuildingPreview = true
+  const flat = new GeoJsonDataSource()
+  flat.entities.values = [{ polygon: {}, properties: new PropertyBag({ map_extrude_height_m: 21 }) }]
+  const reload = controller.load(layer, { force: true })
+  geoRequest.resolve(flat)
+  await reload
+  assert.equal(flat.entities.values[0].polygon.extrudedHeight, undefined)
+  controller.destroy()
+})
+
 function buildingSource(height = 21) {
   const data = new GeoJsonDataSource()
   data.entities.values = [{ polygon: {}, properties: { map_extrude_height_m: new ConstantProperty(height) } }]
@@ -2711,6 +2734,22 @@ test('polygon selection collects a closed ground footprint and restores camera c
   assert.equal(controller.finishAreaSelection(), true)
   assert.deepEqual(results, [{ type: 'Polygon', coordinates: [[[113.01, 23.01], [113.02, 23.01], [113.02, 23.02], [113.01, 23.01]]] }])
   assert.equal(viewer.scene.screenSpaceCameraController.enableInputs, true)
+  assert.equal(viewer.entities.values.length, 0)
+  controller.destroy()
+})
+
+test('a completed polygon can stay visible until it is cleared for a new capture', () => {
+  const { controller } = setup()
+  viewer.scene.globe.pick = ray => ({ longitude: 113 + ray.center.x / 1000, latitude: 23 + ray.center.y / 1000 })
+  controller.beginAreaSelection('polygon', geometry => controller.setAreaPreview(geometry))
+  for (const [x, y] of [[10, 10], [20, 10], [20, 20]]) click({ position: new Cartesian2(x, y) })
+  assert.equal(controller.finishAreaSelection(), true)
+  assert.equal(viewer.scene.screenSpaceCameraController.enableInputs, true)
+  const edge = viewer.entities.values.find(item => item.polyline).polyline.positions
+  assert.equal(edge.length, 4)
+  assert.deepEqual(edge[0], edge[3])
+  assert.ok(viewer.entities.values.some(item => item.polygon))
+  controller.setAreaPreview(null)
   assert.equal(viewer.entities.values.length, 0)
   controller.destroy()
 })

@@ -113,8 +113,7 @@ def upload_image(session, task, upload, key):
         raise ApiProblem(422, 'OEM_IMAGE_INVALID', str(error)) from error
 
 
-def placement(batch, body):
-    info = batch.document['image_info']
+def place_image(info, body):
     errors, rmse = [], 0.
     if body.mode == 'embedded':
         if not info['has_georeference']:
@@ -149,6 +148,10 @@ def placement(batch, body):
         'geometry': mapping(footprint), 'bounds': list(footprint.bounds)}
 
 
+def placement(batch, body):
+    return place_image(batch.document['image_info'], body)
+
+
 def png(data):
     encoded = io.BytesIO(); Image.fromarray(data).save(encoded, 'PNG')
     return encoded.getvalue()
@@ -158,10 +161,9 @@ def thumbnail(session, batch):
     return png(pixels(file_for(session, batch.original_asset_id), batch.document['image_info'], thumbnail=True))
 
 
-def preview(session, batch, body):
-    geo = placement(batch, body)
-    info = batch.document['image_info']
-    image = pixels(file_for(session, batch.original_asset_id), info, thumbnail=True)
+def preview_image(path, info, body):
+    geo = place_image(info, body)
+    image = pixels(path, info, thumbnail=True)
     transform = Affine(*geo['transform']) * Affine.scale(info['width'] / image.shape[1], info['height'] / image.shape[0])
     selected = transform_geom('EPSG:4326', geo['crs'], geo['geometry'])
     image[..., 3] = np.where(geometry_mask([selected], image.shape[:2], transform, invert=True), image[..., 3], 0)
@@ -176,9 +178,12 @@ def preview(session, batch, body):
     return {**geo, 'overlay_url': 'data:image/png;base64,' + base64.b64encode(png(result)).decode(), 'overlay_bounds': bounds}
 
 
-def prepare(session, task, batch, body):
-    geo = placement(batch, body)
-    image = pixels(file_for(session, batch.original_asset_id), batch.document['image_info'])
+def preview(session, batch, body):
+    return preview_image(file_for(session, batch.original_asset_id), batch.document['image_info'], body)
+
+
+def write_registered_image(path, source_path, info, geo):
+    image = pixels(source_path, info)
     transform = Affine(*geo['transform'])
     selected = transform_geom('EPSG:4326', geo['crs'], geo['geometry'])
     image[..., 3] = np.where(geometry_mask([selected], image.shape[:2], transform, invert=True), image[..., 3], 0)
@@ -189,18 +194,26 @@ def prepare(session, task, batch, body):
     top, left, bottom, right = rows.min(), columns.min(), rows.max()+1, columns.max()+1
     image = image[top:bottom, left:right]
     transform = transform * Affine.translation(int(left), int(top))
+    height, width = image.shape[:2]
+    with rasterio.open(path, 'w', driver='GTiff', width=width, height=height, count=4,
+            dtype='uint8', crs=geo['crs'], transform=transform, compress='deflate') as target:
+        target.colorinterp = (ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha)
+        target.write(image.transpose(2, 0, 1))
+    return width, height
+
+
+def prepare(session, task, batch, body):
+    info = batch.document['image_info']
+    geo = place_image(info, body)
     old_input = batch.input_asset_id
     with tempfile.TemporaryDirectory(prefix='oem-placement-', dir=STORAGE_DIR / 'tmp') as temporary:
         path = Path(temporary) / 'input.tif'
-        with rasterio.open(path, 'w', driver='GTiff', width=image.shape[1], height=image.shape[0], count=4,
-                dtype='uint8', crs=geo['crs'], transform=transform, compress='deflate') as target:
-            target.colorinterp = (ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha)
-            target.write(image.transpose(2, 0, 1))
+        width, height = write_registered_image(path, file_for(session, batch.original_asset_id), info, geo)
         asset = register_file(session, path, 'input.tif', task.name + '·配准影像', profile_bounds=geo['bounds'])
         provenance(asset, task, 'input', batch.id)
     batch.input_asset_id, batch.status, batch.stage = asset.id, 'prepared', '影像已准备'
     batch.document = {**batch.document, 'geometry': geo['geometry'], 'georeference': geo,
-        'bounds': geo['bounds'], 'width': image.shape[1], 'height': image.shape[0], 'pixels': image.shape[0] * image.shape[1],
+        'bounds': geo['bounds'], 'width': width, 'height': height, 'pixels': width * height,
         'placement_revision': batch.document.get('placement_revision', 0) + 1}
     session.commit()
     if old_input != batch.original_asset_id and not references(session, old_input):

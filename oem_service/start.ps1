@@ -18,8 +18,10 @@ function Assert-ServiceIdentity($process, $state) {
     $owned = $process.ExecutablePath -and ([IO.Path]::GetFullPath($process.ExecutablePath) -eq $pythonPath) -and
         ($process.CommandLine -match $entry) -and ($process.CommandLine -match $portArgument) -and ($process.CommandLine -match $hostArgument)
     if (-not $state.legacy) {
-        $owned = $owned -and $state.created -and $process.CreationDate -and
-            ($state.created -eq $process.CreationDate.ToUniversalTime().ToString('o')) -and
+        $created = $state.created
+        if ($created -is [datetime]) { $created = $created.ToUniversalTime().ToString('o') }
+        $owned = $owned -and $created -and $process.CreationDate -and
+            ($created -eq $process.CreationDate.ToUniversalTime().ToString('o')) -and
             ($state.executable -eq $process.ExecutablePath) -and ($state.root -eq $serviceRoot)
     }
     if (-not $owned) { throw 'PID 记录与当前 OEM 实例不匹配，未操作该进程。请检查 storage/service.pid。' }

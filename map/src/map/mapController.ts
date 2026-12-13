@@ -61,6 +61,7 @@ import type { TimeSeriesRecord } from '../temporal/temporalTypes'
 import { temporalColor } from '../temporal/temporal.ts'
 import { createMarkerOcclusion } from './markerOcclusion.ts'
 import { tilesCacheSettings, tilesCacheBudget } from './tilesCache.ts'
+import { isEstimatedBuildingLayer } from '../layers/layerTree.ts'
 import { featureMeasure, coversBounds, expandBounds, intersectsBounds, type Bounds } from './buildingCache.ts'
 import { markerEyeOffset, circleMarkerImage } from './markerDepth.ts'
 import { poiCategory, poiIcon, poiName, pointStyle, roadLevel, roadDisplayLevel } from './poi.ts'
@@ -145,6 +146,7 @@ function tilesetOrigin(transform: Matrix4 | undefined): TilesGroundAnchor | null
 export interface MapControllerOptions {
   /** Show ion world terrain when it is available; defaults to true. */
   terrain?: boolean
+  projectImageryUrl?: string
   onGroundClick?: (point: MapPoint) => void
   onCameraMove?: () => void
 }
@@ -651,6 +653,20 @@ export function createMapController(
       point: { pixelSize: 6, color: Color.fromCssColorString('#f5a400'), heightReference: HeightReference.CLAMP_TO_TERRAIN, disableDepthTestDistance: 0 } }))
     viewer.scene.requestRender()
   }
+  function setAreaPreview(geometry: GeometryDocument | null) {
+    if (!alive || areaMode) return
+    clearDraft()
+    if (geometry?.type === 'Polygon') {
+      const ring = (geometry.coordinates as number[][][])[0]!
+      const positions = ring.map(([lon, lat]) => Cartesian3.fromDegrees(lon!, lat!))
+      const color = Color.fromCssColorString('#f5a400')
+      draftEntities.push(addEntity({
+        polyline: { positions, width: 3, clampToGround: true, material: color },
+        polygon: { hierarchy: positions.slice(0, -1), material: color.withAlpha(0.16) },
+      }))
+    }
+    viewer.scene.requestRender()
+  }
   function groundPoint(position: Cartesian2): MapPoint | null {
     const target = groundAt(position)
     if (!target) return null
@@ -1099,6 +1115,7 @@ export function createMapController(
     return true
   }
   const basemapEnv = {
+    projectImageryUrl: options.projectImageryUrl,
     VITE_BASEMAP_PROVIDER: import.meta.env?.VITE_BASEMAP_PROVIDER,
     VITE_TIANDITU_KEY: import.meta.env?.VITE_TIANDITU_KEY,
     VITE_TIANDITU_MAX_LEVEL: import.meta.env?.VITE_TIANDITU_MAX_LEVEL,
@@ -1546,8 +1563,10 @@ export function createMapController(
           else entity.polyline.material = new ColorMaterialProperty(color.withAlpha(layer.opacity))
         }
         if (entity.polygon) {
+          const surfaceColor = entity.polygon.extrudedHeight && isEstimatedBuildingLayer(layer)
+            ? Color.fromCssColorString('#dce6f3') : color
           entity.polygon.material = new ColorMaterialProperty(
-            color.withAlpha(
+            surfaceColor.withAlpha(
               layer.opacity * (entity.polygon.extrudedHeight ? 1 : 0.36),
             ),
           )
@@ -1680,9 +1699,10 @@ export function createMapController(
         entity.polygon.classificationType = new ConstantProperty(
           ClassificationType.TERRAIN,
         )
-        const height = entity.properties?.map_extrude_height_m?.getValue(
-          viewer.clock.currentTime,
-        )
+        const estimatedLayer = isEstimatedBuildingLayer(layer)
+        const height = estimatedLayer && layer.flatBuildingPreview ? undefined
+          : entity.properties?.map_extrude_height_m?.getValue(viewer.clock.currentTime)
+            ?? (estimatedLayer ? properties.model_height_estimate_m : undefined)
         if (
           typeof height === 'number' &&
           Number.isFinite(height) &&
@@ -1797,7 +1817,7 @@ export function createMapController(
       let data: import('../layers/types').MapViewportResult | undefined
       let usedTiles = false
       let tileFailure = ''
-      if (entry.render?.status === 'succeeded' && entry.render.recipe === 'geojson-v6' && entry.render.url && typeof Worker !== 'undefined') {
+      if (!isEstimatedBuildingLayer(layer) && entry.render?.status === 'succeeded' && entry.render.recipe === 'geojson-v6' && entry.render.url && typeof Worker !== 'undefined') {
         try {
           if (!entry.tiles) {
             const { TileViewport: Client } = await import('./tileViewport.ts')
@@ -2576,6 +2596,7 @@ export function createMapController(
     beginAreaSelection,
     finishAreaSelection,
     cancelAreaSelection,
+    setAreaPreview,
     cancelPointPicking,
     goToPoint,
     clearPoint: cancelPointPicking,

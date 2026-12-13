@@ -20,9 +20,10 @@ import { getScene, saveScene } from './api/api'
 import type { SceneRecord } from './workspace/sceneTypes'
 import { mapViewURL, readWorkspaceAddress, workspaceError, workspaceParams, workspaceURL, type WorkspaceAddress, type WorkspaceCapture, type WorkspaceState } from './router/workspaceState'
 import { useLayerCatalog } from './composables/useLayerCatalog'
-import { isDrainageRoute, readWorkspacePage, type WorkspacePage } from './router/workspaceRoute'
+import { isBuildingsRoute, isDrainageRoute, readWorkspacePage, type WorkspacePage } from './router/workspaceRoute'
 import type { CameraState, MapView } from './map/mapNavigation'
 import type { MapController } from './map/mapController'
+import { isEstimatedBuildingLayer } from './layers/layerTree'
 import type { AssetRecord, LayerInput, LayerRecord, MapLayer } from './layers/types'
 import { defaultCampus, type CampusKey } from './map/campuses'
 
@@ -31,8 +32,10 @@ const MapWorkspace = defineAsyncComponent(
 )
 const OemWorkspace = defineAsyncComponent(() => import('./views/OemWorkspace.vue'))
 const DrainageWorkspace = defineAsyncComponent(() => import('./views/DrainageWorkspace.vue'))
+const BuildingWorkspace = defineAsyncComponent(() => import('./views/BuildingWorkspace.vue'))
 const page = ref(readWorkspacePage(window.location.hash))
 const drainageActive = ref(isDrainageRoute(window.location.hash))
+const buildingsActive = ref(isBuildingsRoute(window.location.hash))
 const drainageVisited = ref(drainageActive.value)
 const drainageCamera = ref<CameraState | null>(null)
 const mapVisited = ref(page.value === 'map')
@@ -44,13 +47,18 @@ interface WorkspaceView {
   canCapture?: () => boolean
   cancelRestore: () => void
 }
-const mapView = ref<WorkspaceView & { home: () => void; clearScene: () => void; captureView: () => MapView; blockedTilesAsset?: string; showTaskLayers: (id: string) => void }>()
+const mapView = ref<WorkspaceView & { home: () => void; clearScene: () => void; captureView: () => MapView; blockedTilesAsset?: string; showTaskLayers: (id: string) => void; showBuildingLayers: () => void }>()
 const dataView = ref<InstanceType<typeof DataManagerView>>()
 const pendingTaskView = ref('')
+const pendingBuildingView = ref(false)
 const readyRevision = ref(0)
-watch([mapView, readyRevision, pendingTaskView], () => {
+watch([mapView, readyRevision, pendingTaskView, pendingBuildingView], () => {
   if (pendingTaskView.value && mapView.value?.isReady()) {
     mapView.value.showTaskLayers(pendingTaskView.value); pendingTaskView.value = ''
+  }
+  if (pendingBuildingView.value && mapView.value?.isReady()) {
+    mapView.value.showBuildingLayers()
+    pendingBuildingView.value = false
   }
 })
 const recovery = ref(0)
@@ -111,6 +119,7 @@ const registeredCount = computed(
 )
 
 function synchronizePage() {
+  buildingsActive.value = isBuildingsRoute(window.location.hash)
   const nextDrainage = isDrainageRoute(window.location.hash)
   if (nextDrainage && !drainageActive.value && mapView.value?.isReady())
     drainageCamera.value = mapView.value.captureView().camera
@@ -202,8 +211,17 @@ async function loadAndLocate(layer: MapLayer) {
   await nextTick()
   if (!controller) return
   controller.resume()
+  if (isEstimatedBuildingLayer(layer) && !layer.flatBuildingPreview && controller.getCamera().scene_mode === '2d')
+    controller.setMode(false)
   await joinLayer(layer)
   if (layer.status === 'ready' || layer.status === 'loading') await controller.locate(layer)
+}
+async function viewBuildingLayer(id: string) {
+  if (!layers.value.some(layer => layer.id === id)) await refreshCatalog()
+  const layer = layers.value.find(item => item.id === id)
+  if (!layer) { notify('图层暂时无法加载，请刷新图层目录'); return }
+  pendingBuildingView.value = true
+  join(layer)
 }
 function join(layer: MapLayer) {
   showChooser.value = false
@@ -387,8 +405,10 @@ addressChanged()
       @delete-record="removeRecord"
       @refresh="refreshCatalog"
     />
-    <OemWorkspace v-if="simulationVisited" v-show="page === 'simulation' && !drainageActive"
-      :active="page === 'simulation' && !drainageActive" :backend="backend" @published="statsRevision++; refreshCatalog()" @view-task="viewTaskLayers" @manage-task="manageTaskLayers" />
+    <OemWorkspace v-if="simulationVisited" v-show="page === 'simulation' && !drainageActive && !buildingsActive"
+      :active="page === 'simulation' && !drainageActive && !buildingsActive" :backend="backend" @published="statsRevision++; refreshCatalog()" @view-task="viewTaskLayers" @manage-task="manageTaskLayers" />
+    <BuildingWorkspace v-if="page === 'simulation' && buildingsActive" :layers="layers"
+      @published="statsRevision++; refreshCatalog()" @view-layer="viewBuildingLayer" />
     <DrainageWorkspace v-if="drainageVisited" v-show="page === 'simulation' && drainageActive"
       :active="page === 'simulation' && drainageActive" :backend="backend" :layers="layers" :initial-camera="drainageCamera" />
     <WorkspaceHeader

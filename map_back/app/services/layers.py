@@ -27,10 +27,10 @@ from app.services.rendering import enqueue
 from app.services.layer_catalog import layer_orderable
 from app.services.asset_metadata import build_metadata
 
-def create_layer(body: LayerInput, session: Session, *, asset: Asset | None = None):
+def create_layer(body: LayerInput, session: Session, *, asset: Asset | None = None, map_attached: bool = False):
     lock_catalog(session)
     asset_id = asset.id if asset is not None else asset_for_url(session, body.url, body.type)
-    layer = Layer(id=str(uuid4()), **body.model_dump())
+    layer = Layer(id=str(uuid4()), map_attached=map_attached, **body.model_dump())
     bind_asset_version(session, layer, asset_id)
     if layer_has_calibrated_tiles(session, layer):
         set_calibrated_layer(layer, session.get(AssetVersion, (asset_id, layer.asset_version)))
@@ -231,7 +231,7 @@ def _publish_received(identity, temporary, published, target, filename, name, ty
 
 
 def _publish_asset(session, body, identity, content, published, filename, type, coordinate_description, poi_target, cancel,
-                   *, files=None, metadata=None, progress=None):
+                   *, files=None, metadata=None, progress=None, map_attached=False):
     owns_directory = False
     try:
         if progress:
@@ -294,7 +294,7 @@ def _publish_asset(session, body, identity, content, published, filename, type, 
             session.commit()
             logger.info("upload asset_id=%s stage=asset_register duration_ms=%.2f", identity, (perf_counter() - registration_started) * 1000)
             return result
-        result = create_layer(body, session, asset=asset)
+        result = create_layer(body, session, asset=asset, map_attached=map_attached)
         logger.info("upload asset_id=%s stage=asset_register duration_ms=%.2f", identity, (perf_counter() - registration_started) * 1000)
         return result
     except Exception:

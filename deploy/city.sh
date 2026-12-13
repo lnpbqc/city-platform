@@ -2,14 +2,14 @@
 set -euo pipefail
 action="${1:-status}"
 if (($#)); then shift; fi
-case "$action" in start|stop|restart|status|logs) ;; *) echo 'Usage: bash deploy/city.sh start|stop|restart|status|logs [tile oem backend web]' >&2; exit 2;; esac
+case "$action" in start|stop|restart|status|logs) ;; *) echo 'Usage: bash deploy/city.sh start|stop|restart|status|logs [tile oem building backend web]' >&2; exit 2;; esac
 for component in "$@"; do
-  case "$component" in tile|oem|backend|web) ;; *) echo "Unknown component: $component" >&2; exit 2;; esac
+  case "$component" in tile|oem|building|backend|web) ;; *) echo "Unknown component: $component" >&2; exit 2;; esac
 done
 source "${CITY_DEPLOY_ENV:-$HOME/.config/city/deploy.env}"
 case "$CITY_MANAGER" in systemd|supervisor) ;; *) echo 'Invalid CITY_MANAGER in deploy.env' >&2; exit 2;; esac
 selected=("$@")
-if ((${#selected[@]} == 0)); then selected=(tile oem backend web); fi
+if ((${#selected[@]} == 0)); then selected=(tile oem building backend web); fi
 
 invoke() {
   local operation="$1" component="$2" service="city-$2"
@@ -47,11 +47,11 @@ run_order() {
   done
 }
 case "$action" in
-  restart) run_order stop web backend oem tile; run_order start tile oem backend web ;;
-  stop) run_order stop web backend oem tile ;;
+  restart) run_order stop web backend building oem tile; run_order start tile oem building backend web ;;
+  stop) run_order stop web backend building oem tile ;;
   status|logs)
     failed=0
     for component in "${selected[@]}"; do invoke "$action" "$component" || failed=1; done
     exit "$failed" ;;
-  start) run_order start tile oem backend web ;;
+  start) run_order start tile oem building backend web ;;
 esac

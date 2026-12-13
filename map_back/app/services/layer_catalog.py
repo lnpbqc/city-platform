@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.services.assets import check_published_entries, local_parts, lock_catalog, published_files
+from app.services.building_height import is_building_layer
 from app.services.builtin_assets import BUILTIN_LAYERS, CAMPUS_KEYS, RETIRED_LAYER_IDS, builtin_asset_id, ensure_builtin_assets
 from app.errors import ApiProblem, logger
 from app.models import Asset, AssetVersion, BuiltinLayerState, Layer, ThematicGroup
@@ -111,7 +112,7 @@ def catalog_rows(session: Session, campus: Campus):
         model = (session.get(AssetVersion, (layer.asset_id, layer.asset_version))
                  if layer.type == "3dtiles" and layer.asset_id and layer.asset_version else None)
         result.append({"id": layer.id, "name": layer.name,
-                       "origin": 'simulation' if layer.group_id else 'ordinary',
+                       "origin": 'simulation' if layer.group_id or is_building_layer(layer) else 'ordinary',
                        "task_id": session.get(ThematicGroup, layer.group_id).task_id if layer.group_id else None,
                        "category": layer.category, "group_id": layer.group_id, "class_id": layer.class_id,
                        "group_name": session.get(ThematicGroup, layer.group_id).name if layer.group_id else None,

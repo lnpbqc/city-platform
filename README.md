@@ -4,9 +4,42 @@ Windows 本机单用户地图工作台，支持图层与数据管理、空间查
 
 ## 快速启动
 
-准备 Node.js 24、pnpm、Python 3.13 和 uv。以下以项目位于 `D:\city` 为例，首次安装依赖需要联网。在两个 PowerShell 终端分别启动后端和前端。
+首次安装按平台选择 [Windows](docs/windows部署说明.md)、[Linux systemd](docs/Linux-systemd部署.md)、[Linux 非 systemd](docs/Linux非systemd部署.md)。
 
-后端：
+### CLI 后台启动
+
+完成所选服务的安装和配置后，在一个 PowerShell 窗口操作。若服务已在前台运行，先按 `Ctrl+C` 停止要交给 CLI 管理的进程。
+
+先执行 `Set-Location D:\city`，再按需要选择一行。省略 `-Service` 会管理全部五项，包括需要 WSL Ubuntu 的切片服务。
+
+| 服务 | 启动 | 检查状态 |
+| --- | --- | --- |
+| 仅前后端 | `.\deploy\city.ps1 start -Service backend,web` | `.\deploy\city.ps1 status -Service backend,web` |
+| 前后端、OEM、建筑 | `.\deploy\city.ps1 start -Service backend,web,oem,building` | `.\deploy\city.ps1 status -Service backend,web,oem,building` |
+| 全部五项 | `.\deploy\city.ps1 start` | `.\deploy\city.ps1 status` |
+| 前端 | `.\deploy\city.ps1 start -Service web` | `.\deploy\city.ps1 status -Service web` |
+| 后端 | `.\deploy\city.ps1 start -Service backend` | `.\deploy\city.ps1 status -Service backend` |
+| OEM 遥感解译 | `.\deploy\city.ps1 start -Service oem` | `.\deploy\city.ps1 status -Service oem` |
+| 建筑识别 | `.\deploy\city.ps1 start -Service building` | `.\deploy\city.ps1 status -Service building` |
+| 切片 | `.\deploy\city.ps1 start -Service tile` | `.\deploy\city.ps1 status -Service tile` |
+
+`start` 启动进程后就会返回。模型加载期间若 `status` 提示连接失败，稍后再检查。将 `start` 换成 `logs`、`restart` 或 `stop` 可查看日志、重启或停止所选服务。
+
+例如，同时停止前后端、OEM 和建筑服务。
+
+```powershell
+.\deploy\city.ps1 stop -Service backend,web,oem,building
+```
+
+### 基础启动
+
+准备 Node.js 24、pnpm、Python 3.13 和 uv。首次安装依赖需要联网。
+
+前台运行的后端、前端和建筑服务各用一个 PowerShell 窗口，在对应窗口按 `Ctrl+C` 停止。OEM 和切片服务通过独立脚本在后台运行。
+
+首次启用切片时，先启动切片服务生成连接配置。若后端已经运行，生成配置后重启后端。
+
+#### 后端（8000）
 
 ```powershell
 Set-Location D:\city\map_back
@@ -18,9 +51,7 @@ uv run --no-dev alembic upgrade head
 uv run --no-dev uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-上传大小、解压总量和归档条目上限在 `map_back/.env` 中配置，默认值见 `.env.example`。修改后重启后端，前端自动读取生效值；系统环境变量优先。
-
-前端：
+#### 前端（5173）
 
 ```powershell
 Set-Location D:\city\map
@@ -33,13 +64,7 @@ if (-not (Test-Path -LiteralPath .env.local)) {
 pnpm dev --port 5173 --strictPort
 ```
 
-打开[地图工作台](http://127.0.0.1:5173/)，接口见[后端文档](http://127.0.0.1:8000/docs)。首次启动和升级后执行数据库迁移；升级已有环境前按部署说明备份完整存储目录。停止服务在对应终端按 `Ctrl+C`。
-
-## OEM 遥感解译
-
-仿真推演入口支持地图圈选或上传影像定位、独立模型推理、原图／结果同步对比，以及发布到任务专属八类图层。任务与批次可删除，撤回批次会重建成果。“我的数据”分别以图层树和资产树管理。**首次安装按平台选择完整手册**：[Windows](docs/部署说明.md)、[Linux systemd](docs/Linux-systemd部署.md)、[Linux 非 systemd](docs/Linux非systemd部署.md)。
-
-首次安装并配置 OEM 后，日常在项目根目录启动独立服务，再照常启动前后端：
+#### OEM 遥感解译（18745）
 
 ```powershell
 Set-Location D:\city
@@ -47,7 +72,46 @@ Set-Location D:\city
 Invoke-RestMethod http://127.0.0.1:18745/health
 ```
 
-`ready` 应为 `true`；GPU 部署的 `device` 应为 `cuda:0`。停止服务：`.\oem_service\start.ps1 -Stop`。
+等模型就绪后，`ready` 应为 `true`，GPU 部署的 `device` 应为 `cuda:0`。在项目根目录执行 `.\oem_service\start.ps1 -Stop` 可停止服务。
+
+#### 建筑识别（18746）
+
+```powershell
+Set-Location D:\city
+uv run --no-sync --project building_service python -m uvicorn building_service.api:app --host 127.0.0.1 --port 18746 --workers 1
+```
+
+#### GeoJSON 切片（18744）
+
+**首次使用**时，在 WSL Ubuntu 终端安装切片依赖。
+
+```bash
+cd /mnt/d/city
+bash tile_service/install.sh
+```
+
+安装完成后，在 Windows PowerShell 中启动。
+
+```powershell
+Set-Location D:\city
+.\tile_service\start.ps1
+```
+
+在项目根目录执行 `.\tile_service\start.ps1 -Stop` 可停止切片服务。
+
+#### 访问与配置
+
+打开[地图工作台](http://127.0.0.1:5173/)，接口见[后端文档](http://127.0.0.1:8000/docs)。首次部署或升级时，在启动后端前执行数据库迁移。
+
+上传大小、解压总量和归档条目上限在 `map_back/.env` 中配置，默认值见 `.env.example`。修改后重启后端，前端自动读取生效值；系统环境变量优先。
+
+## OEM 遥感解译
+
+仿真推演入口支持地图圈选或上传影像定位、独立模型推理、原图／结果同步对比，以及发布到任务专属八类图层。任务与批次可删除，撤回批次会重建成果。“我的数据”分别以图层树和资产树管理。
+
+## 建筑轮廓与高度
+
+在「仿真推演 → 建筑轮廓与高度」选择「全自动建模」，从影像提取建筑轮廓并估高。已有建筑边界时，选择「已有轮廓建模」，选取 GeoJSON 图层或上传轮廓文件，再圈选或上传对应影像。两种模式都可预览白模、下载 GeoJSON 或发布图层。
 
 ## 城市暴雨 · 排水方案比选
 
@@ -59,23 +123,7 @@ Invoke-RestMethod http://127.0.0.1:18745/health
 
 ## GeoJSON 自动切片
 
-启用自动切片需再启动一个 **WSL Linux 服务**。Windows 的 `start.ps1` 负责调用 WSL，与 Linux 的 `start.sh` 是同一个服务的两种启动入口。
-
-首次使用需安装 WSL Ubuntu，并在 Ubuntu 终端安装一次切片依赖：
-
-```bash
-cd /mnt/d/city
-bash tile_service/install.sh
-```
-
-日常在 Windows PowerShell 中启动切片服务，再照常启动上述前后端：
-
-```powershell
-Set-Location D:\city
-.\tile_service\start.ps1
-```
-
-停止切片服务时运行 `.\tile_service\start.ps1 -Stop`。
+切片服务运行在 WSL Ubuntu 中。Windows 的 `start.ps1` 负责调用 WSL，与 Linux 的 `start.sh` 是同一个服务的两种启动入口。
 
 首次启动自动生成 `map_back/storage/tile-service.json`，包含切片地址、后端地址和随机令牌，已有配置不覆盖。默认切片地址为 `http://127.0.0.1:18744`，后端为 `http://127.0.0.1:8000`。直接在 Linux 启动、手动生成令牌或修改地址，见[切片服务使用说明](tile_service/README.md#连接配置与直接在-linux-启动)。
 
@@ -88,8 +136,8 @@ Set-Location D:\city
 | [文档导航](docs/README.md) | 按任务选择阅读入口 |
 | [功能说明](docs/功能说明.md) | 地图、数据管理、查询、时间轴、仿真、回放与收藏 |
 | [开发说明](docs/开发说明.md) | 结构、模块职责、测试和核心验证 |
-| [部署说明](docs/部署说明.md) | Windows 首次部署、四项服务管理和分步更新 |
-| [Linux systemd 部署](docs/Linux-systemd部署.md) | 首次部署、HTTPS、四项服务管理和分步更新 |
+| [部署说明](docs/windows部署说明.md) | Windows 首次部署、五项服务管理和分步更新 |
+| [Linux systemd 部署](docs/Linux-systemd部署.md) | 首次部署、HTTPS、五项服务管理和分步更新 |
 | [Linux 非 systemd 部署](docs/Linux非systemd部署.md) | 首次部署、Supervisor、IP 访问和分步更新 |
 | [部署运维参考](docs/部署运维参考.md) | 配置调整、旧部署接入、备份恢复和排障 |
 | [切片服务使用说明](tile_service/README.md) | WSL 切片服务启停、地址、令牌及存储位置 |

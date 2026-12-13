@@ -55,7 +55,9 @@ class ConfigureTests(unittest.TestCase):
                 self.assertIn('maps.example.org' if manager == 'systemd' else ':80', caddy.read_text())
                 if manager == 'systemd':
                     backend = (out / 'city-backend.service').read_text()
-                    self.assertIn('After=network.target city-tile.service city-oem.service', backend)
+                    self.assertIn('After=network.target city-tile.service city-oem.service city-building.service', backend)
+                    building = (out / 'city-building.service').read_text()
+                    self.assertNotIn('conda', building.split('ExecStart=')[1])
                     self.assertIn('%%', backend)
                     self.assertNotIn('Environment="MAP_STORAGE_DIR=', backend)
                     self.assertIn('After=city-backend.service', (out / 'city-static.conf').read_text())
@@ -64,6 +66,11 @@ class ConfigureTests(unittest.TestCase):
                     self.assertIn('[program:city-web]', conf)
                     self.assertIn('autostart=false', conf)
                     self.assertIn('%%', conf)
+                    building = conf.split('[program:city-building]')[1].split('[program:')[0]
+                self.assertIn('building_service.api:app', building)
+                self.assertIn('18746', building)
+                self.assertIn('building_service', building)
+                self.assertIn('.venv', building)
                 caddy.write_text('existing website\n')
                 second = subprocess.run(command, env=env, capture_output=True, text=True)
                 self.assertEqual(second.returncode, 0, second.stderr)
@@ -82,14 +89,21 @@ class ConfigureTests(unittest.TestCase):
             database.write_bytes(b'database')
             Path(str(database) + '-wal').write_bytes(b'wal')
             (backend / '.env').write_text(f'MAP_STORAGE_DIR={storage.as_posix()}\nMAP_DATABASE_URL=sqlite:///{database.as_posix()}\n')
+            building = repo / 'building_service'
+            (building / 'custom').mkdir(parents=True)
+            (building / '.env').write_text('BUILDING_STORAGE=custom\n')
+            (building / 'custom/job.json').write_text('{}')
             home = Path(tmp) / 'home'
             revision = subprocess.CompletedProcess([], 0, stdout='abc123\n')
-            env = {key: value for key, value in os.environ.items() if key not in ('MAP_STORAGE_DIR', 'MAP_DATABASE_URL')}
+            env = {key: value for key, value in os.environ.items() if key not in ('MAP_STORAGE_DIR', 'MAP_DATABASE_URL', 'BUILDING_STORAGE')}
             with patch.dict(os.environ, env, clear=True), patch.object(Path, 'home', return_value=home), patch.object(module.subprocess, 'run', return_value=revision), redirect_stdout(io.StringIO()):
                 module.backup(repo, Path(tmp) / 'deployment')
             result = next((home / 'city-backups').iterdir())
             self.assertEqual((result / 'storage/asset.bin').read_bytes(), b'asset')
             self.assertEqual((result / 'database.db-wal').read_bytes(), b'wal')
+            self.assertEqual((result / 'building-storage/job.json').read_text(), '{}')
+            self.assertEqual((result / 'building.env').read_bytes(), (building / '.env').read_bytes())
+            self.assertEqual(json.loads((result / 'manifest.json').read_text())['building-storage'], str((building / 'custom').resolve()))
             self.assertEqual((result / 'database.db').read_bytes(), b'database')
             self.assertEqual(json.loads((result / 'manifest.json').read_text())['database.db'], str(database.resolve()))
 
@@ -139,8 +153,8 @@ class LinuxTests(unittest.TestCase):
         result, calls = self.run_action('restart')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, ['systemctl stop caddy', 'systemctl stop city-backend',
-            'systemctl stop city-oem', 'systemctl stop city-tile', 'systemctl start city-tile',
-            'systemctl start city-oem', 'systemctl start city-backend', 'systemctl start caddy'])
+            'systemctl stop city-building', 'systemctl stop city-oem', 'systemctl stop city-tile', 'systemctl start city-tile',
+            'systemctl start city-oem', 'systemctl start city-building', 'systemctl start city-backend', 'systemctl start caddy'])
 
     def test_supervisor_single_component_and_failure(self):
         result, calls = self.run_action('start', 'supervisor', ('backend',))
@@ -149,6 +163,14 @@ class LinuxTests(unittest.TestCase):
         result, calls = self.run_action('start', fail='start city-oem')
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any('city-backend' in call for call in calls))
+
+    def test_building_only(self):
+        result, calls = self.run_action('restart', services=('building',))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ['systemctl stop city-building', 'systemctl start city-building'])
+        result, calls = self.run_action('start', 'supervisor', ('building',))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(calls[-1].endswith('start city-building'))
 
     def test_invalid_component_is_rejected_before_any_call(self):
         result, calls = self.run_action('stop', services=('unrelated',))
@@ -159,7 +181,7 @@ class LinuxTests(unittest.TestCase):
         for action, state in [('start', 'RUNNING'), ('stop', 'STOPPED')]:
             result, calls = self.run_action(action, 'supervisor', state=state)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(len(calls), 4)
+            self.assertEqual(len(calls), 5)
             self.assertTrue(all(' status city-' in call for call in calls))
 
 
@@ -229,8 +251,8 @@ $failed = $false
 try { Invoke-City start } catch { $failed = $true }
 @{restart=$restart; calls=@($global:calls); failed=$failed} | ConvertTo-Json -Compress
 ''')
-        self.assertEqual(state['restart'], ['stop web', 'stop backend', 'stop oem', 'stop tile',
-            'start tile', 'start oem', 'start backend', 'start web'])
+        self.assertEqual(state['restart'], ['stop web', 'stop backend', 'stop building', 'stop oem', 'stop tile',
+            'start tile', 'start oem', 'start building', 'start backend', 'start web'])
         self.assertEqual(state['calls'], ['start tile', 'start oem'])
         self.assertTrue(state['failed'])
 
@@ -241,6 +263,8 @@ $record = @{root=$repo; executable='D:\python.exe'; command='-m uvicorn app.main
 $process = [pscustomobject]@{ExecutablePath=$record.executable; CommandLine='D:\python.exe -m uvicorn app.main:app'; CreationDate=$created}
 $valid = $false
 try { Assert-CityIdentity $process $record; $valid=$true } catch {}
+$record.created=$created.ToUniversalTime()
+Assert-CityIdentity $process $record
 $process.CreationDate=$created.AddSeconds(1)
 $reused=$false
 try { Assert-CityIdentity $process $record } catch { $reused=$true }

@@ -1,0 +1,164 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
+from unittest import TestCase
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from building_service.api import configured_inference, create_app
+
+
+EMPTY_RESULT = {"type": "FeatureCollection", "features": []}
+
+
+class JobApiTests(TestCase):
+    def setUp(self):
+        token = patch.dict("os.environ", {"BUILDING_TOKEN": ""})
+        token.start()
+        self.addCleanup(token.stop)
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.storage = directory.name
+
+    def test_model_paths_are_relative_to_the_service_directory(self):
+        with patch.dict("os.environ", {
+            "BUILDING_MODEL_DIR": "models/test",
+            "BUILDING_DEVICE": "cpu",
+        }), patch("building_service.api.load_models", return_value=(None, None, "cpu")) as load:
+            configured_inference()
+        root = Path(__file__).resolve().parents[1]
+        load.assert_called_once_with(root / "models/test", "cpu")
+
+    def submit(self, client, payload=b"test raster", key="trial"):
+        return client.post(
+            "/v1/jobs", files={"image": ("input.tif", payload, "image/tiff")},
+            headers={"Idempotency-Key": key},
+        )
+
+    def wait_for(self, client, identity, status):
+        deadline = monotonic() + 5
+        while monotonic() < deadline:
+            state = client.get(f"/v1/jobs/{identity}").json()
+            if state["status"] == status:
+                return
+            if state["status"] in ("failed", "cancelled"):
+                self.fail(state)
+            sleep(0.02)
+        self.fail(f"job did not reach {status}")
+
+    def test_configured_token_protects_jobs_but_not_health(self):
+        with patch.dict("os.environ", {"BUILDING_TOKEN": "test-token"}), \
+                TestClient(create_app(self.storage, lambda: lambda _: EMPTY_RESULT)) as client:
+            self.assertTrue(client.get("/health").json()["ready"])
+            self.assertEqual(self.submit(client).status_code, 401)
+            client.headers["Authorization"] = "Bearer test-token"
+            self.assertEqual(self.submit(client).status_code, 202)
+
+    def test_missing_weights_report_unready_and_reject_submission(self):
+        def unavailable():
+            raise FileNotFoundError("缺少 建筑模型 权重")
+
+        with TestClient(create_app(self.storage, unavailable)) as client:
+            self.assertFalse(client.get("/health").json()["ready"])
+            self.assertEqual(self.submit(client).status_code, 503)
+
+    def test_identical_submission_returns_one_persistent_result(self):
+        def model():
+            return lambda path: EMPTY_RESULT
+
+        with TestClient(create_app(self.storage, model)) as client:
+            response = self.submit(client)
+            self.assertEqual(response.status_code, 202)
+            identity = response.json()["id"]
+            self.assertEqual(self.submit(client).json()["id"], identity)
+            self.assertEqual(self.submit(client, payload=b"other raster").status_code, 409)
+            self.wait_for(client, identity, "succeeded")
+            self.assertEqual(client.get(f"/v1/jobs/{identity}/artifacts").json(), EMPTY_RESULT)
+
+        with TestClient(create_app(self.storage, model)) as client:
+            self.assertEqual(client.get(f"/v1/jobs/{identity}/artifacts").json(), EMPTY_RESULT)
+
+    def test_cancelled_inference_cannot_publish_a_late_result(self):
+        started, release = Event(), Event()
+
+        def inference(_):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("test did not release predictor")
+            return EMPTY_RESULT
+
+        with TestClient(create_app(self.storage, lambda: inference)) as client:
+            identity = self.submit(client).json()["id"]
+            route = f"/v1/jobs/{identity}"
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(client.delete(route).json()["status"], "cancelled")
+            finally:
+                release.set()
+
+        with TestClient(create_app(self.storage, lambda: inference)) as client:
+            self.assertEqual(client.get(route).json()["status"], "cancelled")
+            self.assertEqual(client.get(route + "/artifacts").status_code, 409)
+
+    def test_failed_inference_can_be_retried_as_a_new_job(self):
+        def inference(path):
+            if path.read_bytes() == b"bad raster":
+                raise ValueError("无法读取影像")
+            return EMPTY_RESULT
+
+        with TestClient(create_app(self.storage, lambda: inference)) as client:
+            failed = self.submit(client, payload=b"bad raster").json()["id"]
+            self.wait_for(client, failed, "failed")
+            self.assertEqual(client.get(f"/v1/jobs/{failed}/artifacts").status_code, 409)
+            retried = self.submit(client, key="retry").json()["id"]
+            self.assertNotEqual(retried, failed)
+            self.wait_for(client, retried, "succeeded")
+
+    def test_footprints_are_part_of_the_job_identity(self):
+        vector = {"type": "FeatureCollection", "features": []}
+        def infer(path, *, footprints):
+            self.assertEqual(footprints, vector)
+            return EMPTY_RESULT
+        with TestClient(create_app(self.storage, lambda: infer)) as client:
+            files = {"image": ("input.tif", b"test raster"),
+                     "footprints": ("outline.geojson", b'{"type":"FeatureCollection","features":[]}')}
+            response = client.post("/v1/jobs", files=files, headers={"Idempotency-Key": "trial"})
+            self.assertEqual(response.status_code, 202)
+            self.wait_for(client, response.json()["id"], "succeeded")
+            self.assertEqual(self.submit(client).status_code, 409)
+
+    def test_null_footprints_cannot_fall_back_to_automatic_detection(self):
+        with TestClient(create_app(self.storage, lambda: lambda path, **kwargs: EMPTY_RESULT)) as client:
+            response = client.post("/v1/jobs", files={
+                "image": ("input.tif", b"image"), "footprints": ("invalid.geojson", b"null")})
+            self.wait_for(client, response.json()["id"], "failed")
+
+    def test_purge_removes_terminal_task_files_and_is_idempotent(self):
+        with TestClient(create_app(self.storage, lambda: lambda _: EMPTY_RESULT)) as client:
+            identity = self.submit(client).json()["id"]
+            route = f"/v1/jobs/{identity}"
+            self.wait_for(client, identity, "succeeded")
+            self.assertTrue((Path(self.storage) / identity / "input.tif").is_file())
+            self.assertEqual(client.delete(route + "?purge=true").status_code, 200)
+            self.assertEqual(client.delete(route + "?purge=true").status_code, 200)
+            self.assertEqual(client.get(route).status_code, 404)
+            self.assertFalse((Path(self.storage) / identity).exists())
+
+    def test_purge_waits_until_cancelled_predictor_releases_image(self):
+        started, release = Event(), Event()
+        def infer(_):
+            started.set()
+            release.wait(5)
+            return EMPTY_RESULT
+        with TestClient(create_app(self.storage, lambda: infer)) as client:
+            identity = self.submit(client).json()["id"]
+            route = f"/v1/jobs/{identity}"
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(client.delete(route).json()["status"], "cancelled")
+                self.assertEqual(client.delete(route + "?purge=true").status_code, 409)
+                self.assertTrue((Path(self.storage) / identity / "input.tif").is_file())
+            finally:
+                release.set()

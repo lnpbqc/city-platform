@@ -42,6 +42,13 @@ test('capture preserves the active source projection and original tile coordinat
     assert.equal(result.width * result.height, result.pixels)
     assert.ok(result.tiles.length > 0)
     assert.ok(result.bounds[2] > result.bounds[0])
+    const [width, height] = result.selectedPixels
+    assert.ok(width > 0 && width < result.width)
+    assert.ok(height > 0 && height < result.height)
+    const reduced = capturePlan({ provider, crs, id: 'current source' }, geometry, .6, result.level - 1)
+    assert.equal(reduced.geometry, geometry)
+    assert.equal(reduced.level, result.level - 1)
+    assert.deepEqual(reduced.selectedPixels, [Math.ceil(width / 2), Math.ceil(height / 2)])
   }
 })
 

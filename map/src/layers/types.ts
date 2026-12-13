@@ -194,6 +194,7 @@ export interface LayerCatalogRecord extends Omit<LayerRecord, 'type' | 'url'> {
   order: number
 }
 export interface MapLayer extends LayerRecord {
+  flatBuildingPreview?: boolean
   tilesModelOrigin?: TilesGroundAnchor | null
   tilesTerrainNotice?: string
   render?: RenderDescriptor | null

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.errors import ApiProblem
 from app.models import Asset, SpatialObject, TimeSeriesSnapshot
 from app.schemas.objects import ObjectFilters
+from app.services.building_height import BUILDING_LAYER_CATEGORY, model_building_height
 from app.services.object_queries import _available, _conditions, referenced_layer_category
 from app.services.spatial import parse_bbox
 from app.services.display_rules import classify, point_cell, point_style, point_weight
@@ -201,6 +202,7 @@ def extruded_building(geometry_type, properties):
 
 def viewport(body: ViewportInput, session: Session):
     category = validate_reference(session,body)
+    building_layer = category == BUILDING_LAYER_CATEGORY
     temporal = session.scalar(select(TimeSeriesSnapshot.asset_id).where(
         TimeSeriesSnapshot.asset_id == body.asset_id, TimeSeriesSnapshot.asset_version == body.version,
         TimeSeriesSnapshot.document != {})) is not None
@@ -214,7 +216,8 @@ def viewport(body: ViewportInput, session: Session):
     for row in candidates(session, body.asset_id, body.version, windows, properties=True, endpoints=True):
         has_candidates = True
         properties = json.loads(row.properties)
-        buildings_only = buildings_only and extruded_building(row.geometry_type, properties)
+        buildings_only = buildings_only and (extruded_building(row.geometry_type, properties)
+            or (building_layer and model_building_height(row.geometry_type, properties) is not None))
         if row.geometry_type not in ('Point', 'MultiPoint'):
             continue
         kind = classify({'type': row.geometry_type}, properties)
@@ -261,6 +264,11 @@ def viewport(body: ViewportInput, session: Session):
         geometry = feature['geometry']
         if not geometry:
             continue
+        properties = feature['properties']
+        if building_layer and not extruded_building(geometry['type'], properties):
+            height = model_building_height(geometry['type'], properties)
+            if height is not None:
+                feature['properties'] = {**properties, 'map_extrude_height_m': height}
         if (feature.get('__display', {}).get('kind') not in ('road', 'poi', 'point')
                 and not extruded_building(geometry['type'], feature['properties'])):
             clipped = shape(geometry).intersection(mask).simplify(tolerance,preserve_topology=True)

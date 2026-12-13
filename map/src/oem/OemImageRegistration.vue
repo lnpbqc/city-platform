@@ -7,7 +7,12 @@ import type { GeometryDocument } from '../layers/types'
 import { prepareUploadedImage, previewPlacement } from './api'
 import type { ControlPoint, ImagePlacement, OemBatch, PlacementPreview } from './types'
 
-const props = defineProps<{ batch: OemBatch; active: boolean }>()
+const props = defineProps<{
+  batch: Pick<OemBatch, 'id' | 'image_url' | 'image_info' | 'georeference'>
+  active: boolean
+  previewImage?: (placement: ImagePlacement) => Promise<PlacementPreview>
+  confirmImage?: (placement: ImagePlacement) => Promise<void>
+}>()
 const emit = defineEmits<{ prepared: [batch: OemBatch] }>()
 type DraftPoint = { x: number; y: number; longitude: number | null; latitude: number | null }
 const info = computed(() => props.batch.image_info!)
@@ -63,7 +68,7 @@ async function preview() {
   const current = generation
   busy.value = true; error.value = ''; notice.value = ''
   try {
-    const value = await previewPlacement(props.batch.id, payload())
+    const value = props.previewImage ? await props.previewImage(payload()) : await previewPlacement(props.batch.id, payload())
     if (!alive || current !== generation) return
     result.value = value
     await controller?.setImageOverlay(value.overlay_url, value.overlay_bounds, opacity.value)
@@ -79,8 +84,11 @@ async function prepare() {
   if (!result.value || busy.value) return
   busy.value = true; error.value = ''
   try {
-    const value = await prepareUploadedImage(props.batch.id, payload())
-    if (alive) emit('prepared', value)
+    if (props.confirmImage) await props.confirmImage(payload())
+    else {
+      const value = await prepareUploadedImage(props.batch.id, payload())
+      if (alive) emit('prepared', value)
+    }
   } catch (cause) { if (alive) error.value = cause instanceof Error ? cause.message : '准备识别影像失败' }
   finally { if (alive) busy.value = false }
 }

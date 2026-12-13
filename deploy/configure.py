@@ -45,6 +45,7 @@ def backup(repo, out):
     target = Path.home() / 'city-backups' / datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     target.mkdir(parents=True, mode=0o700)
     sources = {'storage': storage, 'oem-storage': data_path(repo, 'oem_service', 'OEM_STORAGE', repo / 'oem_service/storage')}
+    sources['building-storage'] = data_path(repo, 'building_service', 'BUILDING_STORAGE', repo / 'building_service/storage')
     if os.name != 'nt':
         sources['tile-data'] = Path(os.environ.get('CITY_TILE_DATA', Path.home() / '.local/share/city-tile'))
     manifest = {}
@@ -58,7 +59,8 @@ def backup(repo, out):
         if source.exists():
             shutil.copy2(source, target / ('database.db' + suffix))
     manifest['database.db'] = str(database.resolve())
-    for name, source in {'backend.env': repo / 'map_back/.env', 'frontend.env.local': repo / 'map/.env.local', 'oem.env': repo / 'oem_service/.env'}.items():
+    for name, source in {'backend.env': repo / 'map_back/.env', 'frontend.env.local': repo / 'map/.env.local', 'oem.env': repo / 'oem_service/.env',
+                         'building.env': repo / 'building_service/.env'}.items():
         if source.exists():
             shutil.copy2(source, target / name)
     if out.exists():
@@ -124,14 +126,15 @@ def main():
     programs = [
         ('city-tile', repo, [prefix / 'bin/python', '-m', 'tile_service.launcher'], 10),
         ('city-oem', repo / 'oem_service', [repo / 'oem_service/.venv/bin/python', '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '18745', '--workers', '1'], 15),
+        ('city-building', repo, [repo / 'building_service/.venv/bin/python', '-m', 'uvicorn', 'building_service.api:app', '--host', '127.0.0.1', '--port', '18746', '--workers', '1'], 16),
         ('city-backend', repo / 'map_back', [prefix / 'bin/python', '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8000', '--workers', '1'], 20),
     ]
     if args.manager == 'systemd':
         for name, directory, command, _ in programs:
-            after = 'network.target' + (' city-tile.service city-oem.service' if name == 'city-backend' else '')
-            env = {'PYTHONPATH': ''} if name == 'city-oem' else common
+            after = 'network.target' + (' city-tile.service city-oem.service city-building.service' if name == 'city-backend' else '')
+            env = {'PYTHONPATH': ''} if name in ('city-oem', 'city-building') else common
             # Conda's runtime environment is needed by the shared backend/tile environment.
-            if name != 'city-oem':
+            if name not in ('city-oem', 'city-building'):
                 command = [base / 'bin/conda', 'run', '--no-capture-output', '--prefix', prefix, *command]
             text = f'[Unit]\nDescription={name}\nAfter={after}\n\n[Service]\nType=simple\nUser={user}\n'
             text += f'WorkingDirectory={str(directory).replace("%", "%%")}\n'
@@ -183,7 +186,7 @@ stdout_logfile={literal(logs / (name + '.log'))}
 stdout_logfile_maxbytes=10MB
 stdout_logfile_backups=3
 '''
-            if name == 'city-oem':
+            if name in ('city-oem', 'city-building'):
                 text += 'environment=PYTHONPATH=""\n'
         write(out / 'supervisord.conf', text, args.replace)
     caddy = '''SITE {

@@ -1,5 +1,5 @@
 import type { ImageryProvider } from 'cesium'
-import { Cartographic } from 'cesium'
+import { Cartographic, Rectangle } from 'cesium'
 import type { GeometryDocument } from '../layers/types'
 import { captureSize } from './oemState.ts'
 
@@ -13,19 +13,28 @@ export function capturePlan(source: ImagerySource, geometry: GeometryDocument, m
   const minimum = provider.minimumLevel ?? 0, maximum = Math.min(provider.maximumLevel ?? 18, maximumLevel ?? Infinity)
   const level = Math.max(minimum, Math.min(maximum, Math.ceil(Math.log2(40075016.6856 / provider.tileWidth / metersPerPixel))))
   const point = (longitude: number, latitude: number) => Cartographic.fromDegrees(longitude, latitude)
-  const topLeft = scheme.positionToTileXY(point(west, north), level)
-  const bottomRight = scheme.positionToTileXY(point(east, south), level)
+  const northwest = point(west, north), southeast = point(east, south)
+  if (provider.rectangle && (!Rectangle.contains(provider.rectangle, northwest) || !Rectangle.contains(provider.rectangle, southeast)))
+    throw new Error('选区超出当前影像服务范围')
+  const topLeft = scheme.positionToTileXY(northwest, level)
+  const bottomRight = scheme.positionToTileXY(southeast, level)
   if (!topLeft || !bottomRight) throw new Error('选区超出当前影像服务范围')
   const width = (bottomRight.x - topLeft.x + 1) * provider.tileWidth
   const height = (bottomRight.y - topLeft.y + 1) * provider.tileHeight
   const size = captureSize(width, height)
   const left = scheme.tileXYToNativeRectangle(topLeft.x, topLeft.y, level)
   const right = scheme.tileXYToNativeRectangle(bottomRight.x, bottomRight.y, level)
+  const selectedWidth = source.crs === 'EPSG:4326' ? east - west
+    : scheme.projection.project(southeast).x - scheme.projection.project(northwest).x
+  const selectedHeight = source.crs === 'EPSG:4326' ? north - south
+    : scheme.projection.project(northwest).y - scheme.projection.project(southeast).y
+  const selectedPixels = [Math.ceil(selectedWidth * width / (right.east - left.west)),
+    Math.ceil(selectedHeight * height / (left.north - right.south))] as const
   const tiles = []
   for (let y = topLeft.y; y <= bottomRight.y; y++) for (let x = topLeft.x; x <= bottomRight.x; x++)
     tiles.push({ tileX: x, tileY: y, x: (x-topLeft.x)*provider.tileWidth, y: (y-topLeft.y)*provider.tileHeight,
       width: provider.tileWidth, height: provider.tileHeight })
-  return { ...size, geometry, crs: source.crs, width, height, tiles, level,
+  return { ...size, geometry, crs: source.crs, width, height, selectedPixels, tiles, level,
     bounds: [left.west, right.south, right.east, left.north],
     metersPerPixel: 40075016.6856 * Math.cos((north+south)/2 * Math.PI/180) / scheme.getNumberOfXTilesAtLevel(level) / provider.tileWidth,
     source: { provider: source.id, level, credit: provider.credit?.html ?? '' } }

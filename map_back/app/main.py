@@ -11,6 +11,7 @@ from app.routers import display_regions
 from app.routers import oem
 from app.routers import management
 from app.routers import drainage
+from app.routers import buildings
 from app.routers.source_files import SourceFiles
 from app.services.builtin_assets import SAMPLES_DIR
 from app.services.lifecycle import lifespan
@@ -47,6 +48,7 @@ app.include_router(display_regions.router)
 app.include_router(oem.router)
 app.include_router(management.router)
 app.include_router(drainage.router)
+app.include_router(buildings.router)
 app.include_router(layers.router)
 app.include_router(bookmarks.router)
 app.include_router(assets.router)

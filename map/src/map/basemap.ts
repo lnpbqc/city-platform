@@ -16,6 +16,7 @@ import { ionTerrainConfigured } from './terrainSetting.ts'
 import type { BasemapKind } from './basemapSetting.ts'
 
 type BasemapEnvironment = {
+  projectImageryUrl?: string
   VITE_BASEMAP_PROVIDER?: string
   VITE_TIANDITU_KEY?: string
   VITE_CESIUM_ION_TOKEN?: string
@@ -34,6 +35,7 @@ export function createBasemapSwitcher(
   let active: { layer: ImageryLayer; unsubscribe?: () => void }[] = []
   const cached = new Map<string, typeof active[number]>()
   let disposed = false
+  const projectImageryUrl = env.projectImageryUrl?.trim()
   const tianditu = env.VITE_BASEMAP_PROVIDER === 'tianditu'
   const key = env.VITE_TIANDITU_KEY?.trim()
   const token = tianditu ? undefined : env.VITE_CESIUM_ION_TOKEN
@@ -130,6 +132,7 @@ export function createBasemapSwitcher(
         let provider: ImageryProvider
         if (id === 'vector') provider = wmts('vec')
         else if (id === 'cia' || id === 'cva') provider = wmts(id)
+        else if (projectImageryUrl) provider = await TileMapServiceImageryProvider.fromUrl(projectImageryUrl)
         else if (tianditu && key) provider = wmts('img')
         else provider = token
           ? await createWorldImageryAsync()
@@ -141,7 +144,9 @@ export function createBasemapSwitcher(
         const entry: typeof active[number] = { layer }
         added.set(id, entry)
         entry.unsubscribe = provider.errorEvent.addEventListener(() => {
-          if (alive() && !disposed && active.includes(entry)) onNotice(id !== 'imagery' || tianditu
+          if (alive() && !disposed && active.includes(entry)) onNotice(id === 'imagery' && projectImageryUrl
+            ? '项目正射影像瓦片加载失败，请检查瓦片服务和网络。'
+            : id !== 'imagery' || tianditu
             ? '天地图瓦片加载失败，请检查 Key 和网络；专题图层仍可操作。'
             : '影像瓦片加载失败，请检查网络或 ion 权限；专题图层仍可操作。')
         })
@@ -151,7 +156,7 @@ export function createBasemapSwitcher(
       active = ids.map(id => cached.get(id)!)
       for (const entry of active) entry.layer.show = true
       activeKind = kind
-      if (kind === 'imagery' && !token && !(tianditu && key)) onNotice(tianditu
+      if (kind === 'imagery' && !projectImageryUrl && !token && !(tianditu && key)) onNotice(tianditu
         ? '尚未配置 VITE_TIANDITU_KEY，当前使用内置低分辨率地球影像与椭球地表。'
         : '尚未配置 ion Token，当前使用内置低分辨率地球影像与椭球地表。')
       viewer.scene.requestRender()
@@ -161,7 +166,9 @@ export function createBasemapSwitcher(
         entry.unsubscribe?.()
         if (alive()) viewer.imageryLayers.remove(entry.layer, true)
       }
-      if (current()) onNotice(kind === 'vector' || tianditu
+      if (current()) onNotice(kind === 'imagery' && projectImageryUrl
+        ? '项目正射影像不可用，请检查 TMS 地址。'
+        : kind === 'vector' || tianditu
         ? '天地图底图不可用，请检查 Key、网络或本地底图资源；当前保留原底图。'
         : 'ion 影像不可用，请检查 Token、网络和资源权限；当前保留原底图。')
       return false
@@ -171,8 +178,8 @@ export function createBasemapSwitcher(
     if (activeKind !== 'imagery') throw new Error('请先切换到卫星影像底图')
     const provider = cached.get('imagery')?.layer.imageryProvider
     if (!provider) throw new Error('卫星影像尚未就绪')
-    if (!token && !(tianditu && key)) throw new Error('当前为内置低分辨率地球图，请配置可用的卫星影像源')
-    return { provider, id: tianditu ? '天地图卫星影像' : 'Cesium 世界影像',
+    if (!projectImageryUrl && !token && !(tianditu && key)) throw new Error('当前为内置低分辨率地球图，请配置可用的卫星影像源')
+    return { provider, id: projectImageryUrl ? '项目正射影像' : tianditu ? '天地图卫星影像' : 'Cesium 世界影像',
       crs: provider.tilingScheme instanceof WebMercatorTilingScheme ? 'EPSG:3857' as const : 'EPSG:4326' as const }
   }, destroy() {
     disposed = true

@@ -16,7 +16,7 @@ import {
 } from '@lucide/vue'
 import { fetchLayerDownload, layerDownload, startTilesZipDownload } from '../../layers/layerDownload'
 import type { MapLayer } from '../../layers/types'
-import { objectCountLabel } from '../../layers/layerTree'
+import { isEstimatedBuildingLayer, objectCountLabel } from '../../layers/layerTree'
 import RenderStatus from '../data/RenderStatus.vue'
 import UiTooltip from '../common/UiTooltip.vue'
 const props = defineProps<{ layer: MapLayer; canMoveUp?: boolean; canMoveDown?: boolean; ordering?: boolean;
@@ -65,6 +65,7 @@ const emit = defineEmits<{
   toggle: []
   load: []
   locate: []
+  previewBuilding: []
   remove: []
   opacity: [value: number]
   roadMaxLevel: [value: number]
@@ -110,6 +111,10 @@ function changeOpacity(event: Event) {
         }}</span
       >
       <span class="object-count">{{ objectCountLabel(layer) }}</span>
+      <button v-if="isEstimatedBuildingLayer(layer) && layer.attached" type="button"
+        :disabled="layer.status === 'loading' || !layer.visible" @click="emit('previewBuilding')">
+        <Box :size="13" />{{ layer.flatBuildingPreview ? '白模预览' : '平面轮廓' }}
+      </button>
       <button v-if="layer.status === 'error' || layer.error || !layer.attached" :aria-label="`加载${layer.name}`" @click="emit('load')">{{ layer.status === 'error' || layer.error ? '重试' : '加载' }}</button>
     </div>
     <p v-if="layer.type === '3dtiles' && layer.status === 'ready' && layer.loadPhase?.startsWith('正在补充细节')" class="load-progress" role="status">{{ layer.loadPhase }}</p>

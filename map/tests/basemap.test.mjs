@@ -6,7 +6,7 @@ const event = () => {
   return { addEventListener(fn) { listeners.add(fn); return () => listeners.delete(fn) }, fire() { listeners.forEach(fn => fn()) }, get size() { return listeners.size } }
 }
 const provider = () => ({ errorEvent: event() })
-let ionImageryCalls, ionTerrainCalls, localUrls, localGate, wmtsError, ionTerrainError, tileCalls, tileResponse
+let ionImageryCalls, ionTerrainCalls, localUrls, localGate, localError, wmtsError, ionTerrainError, tileCalls, tileResponse
 const Ion = {}
 class WebMercatorTilingScheme {}
 class Credit {
@@ -30,7 +30,12 @@ mock.module('cesium', {
     createWorldImageryAsync: async () => { ionImageryCalls++; return provider() },
     createWorldTerrainAsync: async () => { ionTerrainCalls++; if (ionTerrainError) throw ionTerrainError; return provider() },
     TileMapServiceImageryProvider: {
-      fromUrl: async url => { localUrls.push(url); if (localGate) await localGate; return provider() },
+      fromUrl: async url => {
+        localUrls.push(url)
+        if (localGate) await localGate
+        if (localError) throw localError
+        return { ...provider(), tilingScheme: new WebMercatorTilingScheme() }
+      },
     },
     buildModuleUrl: path => path,
   },
@@ -40,7 +45,7 @@ const { initializeBasemap, createBasemapSwitcher } = await import('../src/map/ba
 beforeEach(() => {
   ionImageryCalls = ionTerrainCalls = 0
   localUrls = []
-  localGate = wmtsError = ionTerrainError = undefined
+  localGate = localError = wmtsError = ionTerrainError = undefined
   tileCalls = []
   tileResponse = () => Promise.resolve({ width: 256, height: 256 })
   delete Ion.defaultAccessToken
@@ -52,7 +57,10 @@ function setup() {
     canvas: { clientWidth: 800, clientHeight: 600 },
     camera: { moveStart: event(), moveEnd: event() },
     imageryLayers: {
-      addImageryProvider(value, index = imagery.length) { value.show = true; imagery.splice(index, 0, value); return value },
+      addImageryProvider(value, index = imagery.length) {
+        Object.defineProperty(value, 'imageryProvider', { value })
+        value.show = true; imagery.splice(index, 0, value); return value
+      },
       remove(value) { imagery.splice(imagery.indexOf(value), 1) },
     },
     scene: { requestRender() {} },
@@ -62,6 +70,28 @@ function setup() {
     switcher: env => createBasemapSwitcher(viewer, env, () => alive, message => notices.push(message)),
     run: env => initializeBasemap(viewer, env, () => alive, message => notices.push(message)) }
 }
+
+test('project TMS is displayed and returned as the capture source even without an online token', async () => {
+  const app = setup()
+  const switching = app.switcher({ projectImageryUrl: ' /ortho/project/ ' })
+  assert.equal(await switching.setBasemap('imagery'), true)
+  assert.deepEqual(localUrls, ['/ortho/project/'])
+  assert.deepEqual(switching.getImagerySource(), { provider: app.imagery[0], id: '项目正射影像', crs: 'EPSG:3857' })
+  assert.equal(ionImageryCalls, 0)
+  assert.deepEqual(app.notices, [])
+  app.imagery[0].errorEvent.fire()
+  assert.match(app.notices[0], /项目正射影像瓦片加载失败/)
+})
+
+test('failed project TMS does not silently capture the online layer', async () => {
+  const app = setup()
+  const switching = app.switcher({ projectImageryUrl: '/ortho/project/', VITE_CESIUM_ION_TOKEN: 'token' })
+  localError = new Error('bad TMS metadata')
+  assert.equal(await switching.setBasemap('imagery'), false)
+  assert.throws(() => switching.getImagerySource())
+  assert.equal(ionImageryCalls, 0)
+  assert.match(app.notices[0], /项目正射影像不可用/)
+})
 
 test('Tianditu loads imagery without duplicate baked POI annotation layer and never requests ion', async () => {
   const app = setup()

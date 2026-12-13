@@ -17,6 +17,11 @@ const modelTitle = computed(() => propertyText(modelProperties.value, ...modelNa
 const modelFields = computed(() => Object.entries(modelProperties.value).filter(([key, value]) =>
   !modelNameKeys.includes(key) || typeof value !== 'string' || value.trim() !== modelTitle.value))
 const properties = computed(() => object.value?.properties && Object.keys(object.value.properties).length ? object.value.properties : props.selection?.properties ?? {})
+const modelHeight = computed(() => {
+  if (!Object.hasOwn(properties.value, 'model_height_estimate_m')) return undefined
+  const value = properties.value.model_height_estimate_m
+  return typeof value === 'number' && value > 0 && value <= 1000 ? value : null
+})
 const kind = computed(() => object.value?.display_kind ?? displayKind(object.value?.geometry, properties.value))
 const isPoi = computed(() => kind.value === 'poi')
 const isRoad = computed(() => kind.value === 'road')
@@ -46,6 +51,9 @@ function valueText(value: unknown) {
     </header>
     <span v-if="!embedded" class="inspector-type">对象属性</span>
     <h2>{{ isModel ? modelTitle : isPoi ? poiName(properties) || selection.title : isRoad ? object?.name || propertyText(properties, 'name', '名称', '名稱', 'name:zh') || selection.title : object?.name ?? selection.title }}</h2>
+    <p v-if="modelHeight !== undefined" class="estimated-height">
+      模型估高 <strong>{{ modelHeight === null ? '暂无有效值' : modelHeight.toFixed(1) + ' 米' }}</strong>
+    </p>
     <template v-if="isModel">
       <dl class="object-fields">
         <template v-if="object">
@@ -147,6 +155,7 @@ function valueText(value: unknown) {
   font-weight: 550;
   line-height: 1.6;
 }
+.estimated-height { padding: 7px 9px; border-radius: 5px; background: #eef4ff; color: #1e3a70; }
 .inspector-source {
   font-size: 12px;
   color: #475569;

@@ -1,15 +1,18 @@
 param(
     [ValidateSet('start','stop','restart','status','logs')][string]$Action = 'status',
-    [ValidateSet('tile','oem','backend','web')][string[]]$Service = @('tile','oem','backend','web')
+    [ValidateSet('tile','oem','building','backend','web')][string[]]$Service = @('tile','oem','building','backend','web')
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $stateDir = Join-Path $repo '.city-run'
 
 function Assert-CityIdentity($Process, $Record) {
+    # PowerShell 7 parses ISO timestamps as DateTime. Windows PowerShell keeps the string.
+    $created = $Record.created
+    if ($created -is [datetime]) { $created = $created.ToUniversalTime().ToString('o') }
     if ($Record.root -ne $repo -or -not $Process.ExecutablePath -or
         $Process.ExecutablePath -ne $Record.executable -or -not $Process.CreationDate -or
-        $Process.CreationDate.ToUniversalTime().ToString('o') -ne $Record.created -or
+        $Process.CreationDate.ToUniversalTime().ToString('o') -ne $created -or
         -not $Process.CommandLine.Contains($Record.command)) {
         throw 'Process identity does not match this city instance; no process was stopped.'
     }
@@ -65,14 +68,15 @@ function Invoke-CityComponent($Operation, $Name) {
         $url = switch ($Name) {
             tile { 'http://127.0.0.1:18744/health' }
             oem { 'http://127.0.0.1:18745/health' }
+            building { 'http://127.0.0.1:18746/health' }
             backend { 'http://127.0.0.1:8000/api/health' }
             web { 'http://127.0.0.1:5173/' }
         }
-        if ($Name -in @('web','backend')) { $null = Get-CityProcess $Name }
+        if ($Name -in @('web','backend','building')) { $null = Get-CityProcess $Name }
         if ($Name -eq 'web') { $null = Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 5 }
         else {
             $health = Invoke-RestMethod $url -TimeoutSec 5
-            $healthy = if ($Name -eq 'oem') { $health.ready } else { $health.status -eq 'ok' }
+            $healthy = if ($Name -in @('oem','building')) { $health.ready } else { $health.status -eq 'ok' }
             if (-not $healthy -or ($Name -eq 'tile' -and -not $health.worker_alive)) { throw "$Name is not ready" }
         }
         Write-Output "$Name OK $url"
@@ -91,11 +95,16 @@ function Invoke-CityComponent($Operation, $Name) {
         return
     }
     if ($process) { Write-Output "$Name already running"; return }
-    $working = Join-Path $repo $(if ($Name -eq 'backend') { 'map_back' } else { 'map' })
-    if ($Name -eq 'backend') {
+    if ($Name -eq 'building') {
+        $working = $repo
+        $executable = Join-Path $repo 'building_service/.venv/Scripts/python.exe'
+        $arguments = '-m uvicorn building_service.api:app --host 127.0.0.1 --port 18746 --workers 1'
+    } elseif ($Name -eq 'backend') {
+        $working = Join-Path $repo 'map_back'
         $executable = Join-Path $working '.venv/Scripts/python.exe'
         $arguments = '-m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1'
     } else {
+        $working = Join-Path $repo map
         $executable = (Get-Command node.exe -ErrorAction Stop).Source
         $vite = Join-Path $working 'node_modules/vite/bin/vite.js'
         if (-not (Test-Path -LiteralPath $vite)) { throw 'Run pnpm install --frozen-lockfile in map first.' }
@@ -112,12 +121,12 @@ function Invoke-CityComponent($Operation, $Name) {
     Write-Output "$Name started"
 }
 
-function Invoke-City([string]$Operation, [string[]]$Components = @('tile','oem','backend','web')) {
-    foreach ($name in $Components) { if ($name -notin @('tile','oem','backend','web')) { throw "Unknown component: $name" } }
+function Invoke-City([string]$Operation, [string[]]$Components = @('tile','oem','building','backend','web')) {
+    foreach ($name in $Components) { if ($name -notin @('tile','oem','building','backend','web')) { throw "Unknown component: $name" } }
     $operations = if ($Operation -eq 'restart') { @('stop','start') } else { @($Operation) }
     $failed = $false
     foreach ($op in $operations) {
-        $order = if ($op -eq 'stop') { @('web','backend','oem','tile') } else { @('tile','oem','backend','web') }
+        $order = if ($op -eq 'stop') { @('web','backend','building','oem','tile') } else { @('tile','oem','building','backend','web') }
         foreach ($name in $order) {
             if ($name -notin $Components) { continue }
             try { Invoke-CityComponent $op $name }

@@ -35,7 +35,7 @@ import type { SceneRecord } from '../workspace/sceneTypes'
 import type { CameraState } from '../map/mapNavigation'
 import type { WorkspaceAddress, WorkspaceCapture } from '../router/workspaceState'
 import { captureLayers, prepareSceneLayers } from '../workspace/sceneLayers'
-import { moveTarget, orderedLayers } from '../layers/layerTree'
+import { isEstimatedBuildingLayer, moveTarget, orderedLayers } from '../layers/layerTree'
 import type { CampusKey } from '../map/campuses'
 import { readMapView, saveMapView, type NavigationReading } from '../map/mapNavigation'
 import type { TemporalContext } from '../temporal/temporalTypes'
@@ -91,10 +91,20 @@ watch(timeAxis, (axis, _previous, onCleanup) => {
 }, { flush: 'post' })
 const filter = ref<'ordinary' | 'simulation'>('ordinary')
 const focusedTaskId = ref('')
+const focusedLayerCategory = ref('')
 function showTaskLayers(id: string) {
+  focusedLayerCategory.value = ''
   filter.value = 'simulation'; focusedTaskId.value = id; openLayers(true)
   const member = viewLayers.value.find(layer => layer.task_id === id && layer.attached)
   if (member) void controller?.locate(member)
+}
+async function showBuildingLayers() {
+  filter.value = 'simulation'
+  focusedTaskId.value = ''
+  focusedLayerCategory.value = ''
+  openLayers(true)
+  await nextTick()
+  focusedLayerCategory.value = '建筑轮廓与高度'
 }
 const selection = ref<Selection | null>(null)
 const objectsOpen = ref(false)
@@ -600,6 +610,12 @@ function changeLayer(layer: MapLayer, action: 'toggle' | 'load' | 'remove') {
     void controller?.load(layer, { force: !!layer.error }).then(() => { layer.visible = visible; controller?.appearance(layer); temporal.paint() })
   } else { layer.visible = !layer.visible; controller?.appearance(layer) }
 }
+async function previewBuilding(layer: MapLayer) {
+  if (!controller || !layer.attached || !layer.visible || !isEstimatedBuildingLayer(layer)) return
+  layer.flatBuildingPreview = !layer.flatBuildingPreview
+  if (!layer.flatBuildingPreview && controller.getCamera().scene_mode === '2d') controller.setMode(false)
+  await controller.load(layer, { force: true })
+}
 function setOpacity(layer: MapLayer, value: number) {
   if (!sceneLayers.value) { emit('opacity', layer, value); return }
   layer.opacity = value
@@ -710,7 +726,7 @@ function captureView() {
   if (!controller) throw new Error('地图尚未就绪')
   return { camera: controller.getCamera(), region: selectedRegion.value }
 }
-defineExpose({ captureView, home, clearScene, restoreWorkspace, captureWorkspace, cancelRestore, blockedTilesAsset, showTaskLayers,
+defineExpose({ captureView, home, clearScene, restoreWorkspace, captureWorkspace, cancelRestore, blockedTilesAsset, showTaskLayers, showBuildingLayers,
   isReady: () => !!controller, canCapture: () => !!controller && !blockedTilesAsset.value })
 </script>
 
@@ -733,6 +749,7 @@ defineExpose({ captureView, home, clearScene, restoreWorkspace, captureWorkspace
       @update:open="openLayers"
       v-model:filter="filter"
       :focus-task-id="focusedTaskId"
+      :focus-category="focusedLayerCategory"
       :layers="viewLayers"
       :backend="backend"
       :catalog-error="catalogError"
@@ -745,6 +762,7 @@ defineExpose({ captureView, home, clearScene, restoreWorkspace, captureWorkspace
       @toggle="changeLayer($event, 'toggle')"
       @load="changeLayer($event, 'load')"
       @locate="controller?.locate($event)"
+      @preview-building="previewBuilding"
       @remove="changeLayer($event, 'remove')"
       @opacity="setOpacity"
       @road-max-level="setRoadMaxLevel"

@@ -10,6 +10,7 @@ from app.cruds.transactions import reserve_writer
 from app.errors import ApiProblem
 from app.models import Asset, Layer, OemBatch, OemTask, ThematicGroup
 from app.services.assets import asset_record, delete_asset, references
+from app.services.building_height import BUILDING_LAYER_CATEGORY, building_layer_filter
 from app.services.builtin_assets import RETIRED_ASSET_IDS
 
 ROLES = {'original': '原始上传文件', 'input': '配准影像', 'result': '分类栅格', 'classification': '分类 GeoJSON'}
@@ -39,7 +40,13 @@ def query_for(kind, scope, filters):
     if kind == 'layers':
         model = Layer
         statement = select(Layer).outerjoin(ThematicGroup, Layer.group_id == ThematicGroup.id).outerjoin(Asset, Layer.asset_id == Asset.id)
-        origin = Layer.group_id.is_not(None)
+        oem = Layer.group_id.is_not(None)
+        buildings = building_layer_filter()
+        origin = or_(oem, buildings)
+        if scope.get('topic') == 'oem':
+            statement = statement.where(oem)
+        elif scope.get('topic') == 'buildings':
+            statement = statement.where(buildings)
         task = ThematicGroup.task_id
         search = (Layer.name, Layer.category, ThematicGroup.name)
         if filters.get('source') == 'local':
@@ -103,7 +110,9 @@ def children(session, kind, parent, filters, page, page_size):
         folders = [('普通图层' if kind == 'layers' else '普通资产', {'origin': 'ordinary'}), ('仿真推演', {'origin': 'simulation'})]
     elif scope.get('origin') == 'simulation' and 'topic' not in scope:
         folders = [('遥感解译', {**scope, 'topic': 'oem'})]
-    elif scope.get('origin') == 'simulation' and 'task_id' not in scope:
+        if kind == 'layers':
+            folders.append((BUILDING_LAYER_CATEGORY, {**scope, 'topic': 'buildings'}))
+    elif scope.get('origin') == 'simulation' and scope.get('topic') == 'oem' and 'task_id' not in scope:
         if kind == 'layers':
             for identity, name in session.execute(statement.with_only_columns(ThematicGroup.task_id, ThematicGroup.name).distinct()):
                 folders.append((name, {**scope, 'task_id': identity}))
@@ -119,7 +128,7 @@ def children(session, kind, parent, filters, page, page_size):
         folders = [(TYPES.get(value, value), {**scope, 'asset_type': value}) for value in session.scalars(statement.with_only_columns(Asset.type).distinct())]
     elif scope.get('origin') == 'simulation' and kind == 'assets' and 'role' not in scope:
         folders = [(ROLES.get(role, role or '其他资产'), {**scope, 'role': role}) for role in session.scalars(statement.with_only_columns(Asset.oem_role).distinct()) if role]
-    if folders or (not scope or (scope.get('origin') == 'simulation' and 'task_id' not in scope)):
+    if folders or not scope or (scope.get('origin') == 'simulation' and scope.get('topic') != 'buildings' and 'task_id' not in scope):
         nodes = []
         for name, child_scope in sorted(folders, key=lambda item: item[0]):
             count = size(session, query_for(kind, child_scope, filters))
