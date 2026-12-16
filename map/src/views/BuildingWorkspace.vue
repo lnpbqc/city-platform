@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, Box, Check, Download, FileImage, History, Layers, LocateFixed, Map, Minus, Navigation2, Pentagon, Plus, RefreshCw, ScanLine, Trash2, Upload, X } from '@lucide/vue'
+import { ArrowLeft, Box, Check, Download, FileImage, FolderOpen, History, Layers, LocateFixed, Map, Minus, Navigation2, Pentagon, Plus, RefreshCw, ScanLine, Trash2, Upload, X } from '@lucide/vue'
 import { v4 as randomUUID } from 'uuid'
 import type { FeatureCollection } from 'geojson'
 import { request } from '../api/api'
@@ -13,7 +13,7 @@ import { captureAvailableTiles, capturePlan, type ImagerySource } from '../oem/i
 import type { ImagePlacement, OemBatch, PlacementPreview } from '../oem/types'
 
 const props = defineProps<{ layers: MapLayer[] }>()
-const emit = defineEmits<{ published: []; viewLayer: [id: string] }>()
+const emit = defineEmits<{ published: []; viewLayer: [id: string]; viewAsset: [id: string] }>()
 type Status = 'prepared' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
 interface Job {
   id: string
@@ -549,12 +549,18 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
                 <div class="published-layer" role="status" :title="publishedLayer.name">
                   <Check :size="15" /><span>已发布 · {{ publishedLayer.name }}</span>
                 </div>
-                <button class="primary-button full" :disabled="busy || drawing" @click="emit('viewLayer', publishedLayer.id)">
-                  <LocateFixed :size="16" />在地图查看
-                </button>
+                <div class="result-actions">
+                  <button class="soft-button" :disabled="busy || drawing" @click="emit('viewLayer', publishedLayer.id)">
+                    <LocateFixed :size="16" />在地图查看
+                  </button>
+                  <button v-if="publishedLayer.asset_id" class="soft-button" :disabled="busy || drawing"
+                    @click="emit('viewAsset', publishedLayer.asset_id)">
+                    <FolderOpen :size="16" />查看资产
+                  </button>
+                </div>
               </template>
               <button v-else class="primary-button full" :disabled="busy || drawing" @click="publish">
-                <Layers :size="16" />发布地图图层
+                <Layers :size="16" />发布图层并保存资产
               </button>
             </template>
           </template>

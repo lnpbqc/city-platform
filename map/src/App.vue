@@ -155,6 +155,7 @@ function navigate(value: WorkspacePage) {
 }
 function viewTaskLayers(id: string) { pendingTaskView.value = id; navigate('map') }
 async function manageTaskLayers(id: string) { navigate('data'); await nextTick(); dataView.value?.showTaskLayers(id) }
+async function viewBuildingAsset(id: string) { navigate('data'); await nextTick(); dataView.value?.showAsset(id) }
 function addressChanged() {
   cancelAddressRestore()
   try {
@@ -417,7 +418,7 @@ addressChanged()
     <OemWorkspace v-if="simulationVisited" v-show="page === 'simulation' && oemActive"
       :active="page === 'simulation' && oemActive" :backend="backend" @published="statsRevision++; refreshCatalog()" @view-task="viewTaskLayers" @manage-task="manageTaskLayers" />
     <BuildingWorkspace v-if="page === 'simulation' && buildingsActive" :layers="layers"
-      @published="statsRevision++; refreshCatalog()" @view-layer="viewBuildingLayer" />
+      @published="statsRevision++; refreshCatalog()" @view-layer="viewBuildingLayer" @view-asset="viewBuildingAsset" />
     <DrainageWorkspace v-if="drainageVisited" v-show="page === 'simulation' && drainageActive"
       :active="page === 'simulation' && drainageActive" :backend="backend" :layers="layers" :initial-camera="drainageCamera" />
     <WorkspaceHeader

@@ -10,7 +10,7 @@ from app.cruds.transactions import reserve_writer
 from app.errors import ApiProblem
 from app.models import Asset, Layer, OemBatch, OemTask, ThematicGroup
 from app.services.assets import asset_record, delete_asset, references
-from app.services.building_height import BUILDING_LAYER_CATEGORY, building_layer_filter
+from app.services.building_height import BUILDING_LAYER_CATEGORY, building_asset_filter, building_layer_filter, is_building_asset
 from app.services.builtin_assets import RETIRED_ASSET_IDS
 
 ROLES = {'original': '原始上传文件', 'input': '配准影像', 'result': '分类栅格', 'classification': '分类 GeoJSON'}
@@ -56,7 +56,13 @@ def query_for(kind, scope, filters):
     else:
         model = Asset
         statement = select(Asset).where(Asset.id.not_in(RETIRED_ASSET_IDS))
-        origin = Asset.origin == 'simulation'
+        oem = Asset.origin == 'simulation'
+        buildings = building_asset_filter()
+        origin = or_(oem, buildings)
+        if scope.get('topic') == 'oem':
+            statement = statement.where(oem, ~buildings)
+        elif scope.get('topic') == 'buildings':
+            statement = statement.where(buildings)
         task = Asset.oem_task_id
         search = (Asset.name, Asset.original_name, Asset.id, Asset.oem_task_name)
         if scope.get('role'):
@@ -109,9 +115,7 @@ def children(session, kind, parent, filters, page, page_size):
     if not scope:
         folders = [('普通图层' if kind == 'layers' else '普通资产', {'origin': 'ordinary'}), ('仿真推演', {'origin': 'simulation'})]
     elif scope.get('origin') == 'simulation' and 'topic' not in scope:
-        folders = [('遥感解译', {**scope, 'topic': 'oem'})]
-        if kind == 'layers':
-            folders.append((BUILDING_LAYER_CATEGORY, {**scope, 'topic': 'buildings'}))
+        folders = [('遥感解译', {**scope, 'topic': 'oem'}), (BUILDING_LAYER_CATEGORY, {**scope, 'topic': 'buildings'})]
     elif scope.get('origin') == 'simulation' and scope.get('topic') == 'oem' and 'task_id' not in scope:
         if kind == 'layers':
             for identity, name in session.execute(statement.with_only_columns(ThematicGroup.task_id, ThematicGroup.name).distinct()):
@@ -126,7 +130,7 @@ def children(session, kind, parent, filters, page, page_size):
         folders = [(category, {**scope, 'category': category}) for category in session.scalars(statement.with_only_columns(Layer.category).distinct())]
     elif scope.get('origin') == 'ordinary' and kind == 'assets' and 'asset_type' not in scope:
         folders = [(TYPES.get(value, value), {**scope, 'asset_type': value}) for value in session.scalars(statement.with_only_columns(Asset.type).distinct())]
-    elif scope.get('origin') == 'simulation' and kind == 'assets' and 'role' not in scope:
+    elif scope.get('topic') == 'oem' and kind == 'assets' and 'role' not in scope:
         folders = [(ROLES.get(role, role or '其他资产'), {**scope, 'role': role}) for role in session.scalars(statement.with_only_columns(Asset.oem_role).distinct()) if role]
     if folders or not scope or (scope.get('origin') == 'simulation' and scope.get('topic') != 'buildings' and 'task_id' not in scope):
         nodes = []
@@ -190,7 +194,8 @@ def selection_preview(session, body):
                 task_ids.add(record.oem_task_id)
         elif record.group_id:
             task_ids.add(session.get(ThematicGroup, record.group_id).task_id)
-    ordinary_count = sum(not row.group_id for row in records) if body.kind == 'layers' else sum(row.origin != 'simulation' for row in records)
+    ordinary_count = (sum(not row.group_id for row in records) if body.kind == 'layers'
+                      else sum(row.origin != 'simulation' and not is_building_asset(row) for row in records))
     if body.kind == 'layers':
         task_ids = {identity for identity in task_ids if set(session.scalars(select(Layer.id)
             .join(ThematicGroup, Layer.group_id == ThematicGroup.id).where(ThematicGroup.task_id == identity))) <= identities}

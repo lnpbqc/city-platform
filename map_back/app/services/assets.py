@@ -19,6 +19,7 @@ from app.cruds.transactions import reserve_writer
 from app.models import Asset, AssetVersion, Layer, Scene, SceneAssetReference
 from app.errors import ApiProblem
 from app.services.asset_metadata import build_metadata
+from app.services.building_height import is_building_asset
 from app.services.builtin_assets import RETIRED_ASSET_IDS, builtin_asset_files, builtin_asset_for_url, builtin_asset_location
 
 _deletion_lock = Lock()
@@ -460,6 +461,8 @@ def asset_record(session: Session, asset: Asset, detail=False, inspect_files=Tru
     from app.services.rendering import describe, expired_source
     fields = ("id", "original_name", "type", "entry_url", "byte_size", "file_count", "uploaded_at", "discovered_at", "status", "error", "current_version", "source_kind", "protected", "name", "source", "coordinate_description", "origin", "oem_task_id", "oem_task_name", "oem_batch_id", "oem_result_id", "oem_role")
     result = {key: getattr(asset, key) for key in fields}
+    if is_building_asset(asset):
+        result['origin'] = 'simulation'
     from app.models import ObjectIndex
     state = session.get(ObjectIndex, (asset.id, asset.current_version))
     result['display_summary'] = state.display_summary if state else None

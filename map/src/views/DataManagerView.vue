@@ -181,7 +181,11 @@ function showScene(id: string) {
 function showTaskLayers(id: string) {
   changeTab('records'); focusedTask.value = id; query.value = ''; kind.value = 'all'; source.value = 'all'; updateTreeQuery()
 }
-defineExpose({ showTaskLayers })
+function showAsset(id: string) {
+  changeTab('assets')
+  void openDetail(id)
+}
+defineExpose({ showTaskLayers, showAsset })
 
 watch(
   [() => props.active, () => props.recovery, () => props.revision],

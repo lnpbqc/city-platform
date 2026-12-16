@@ -113,6 +113,22 @@ def test_completed_result_is_downloadable_and_publish_is_idempotent(client, monk
     assert exported['features'][0]['properties']['map_extrude_height_m'] == 8.8
     assert client.get(base + '/artifacts').json() == result
     assert client.get('/api/objects', params={'layer_id': layer['id']}).json()['total'] == 1
+    asset_id = layer['asset_id']
+    detail = client.get(f'/api/assets/{asset_id}').json()
+    assert detail['origin'] == 'simulation'
+    assert detail['files'][0]['path'] == 'data.geojson'
+
+    def asset_nodes(parent=None):
+        params = {'kind': 'assets'}
+        if parent:
+            params['parent'] = parent
+        tree = client.get('/api/management/tree', params=params)
+        assert tree.status_code == 200, tree.text
+        return {node['name']: node for node in tree.json()['items']}
+
+    simulation = asset_nodes()['仿真推演']
+    topic = asset_nodes(simulation['id'])['建筑轮廓与高度']
+    assert asset_nodes(topic['id'])[layer['name']]['record_id'] == asset_id
     assert client.get(f"/api/assets/{layer['asset_id']}/download").status_code == 200
     folder = building_jobs.STORAGE_DIR / 'building-jobs' / identity
     assert folder.is_dir()

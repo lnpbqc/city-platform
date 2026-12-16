@@ -2,10 +2,11 @@
 
 from sqlalchemy import and_
 
-from app.models import Layer
+from app.models import Asset, Layer
 
 BUILDING_LAYER_CATEGORY = '建筑轮廓与高度'
 MODEL_SOURCE_SUFFIX = ' · RS3DAda'
+BUILDING_ASSET_SOURCES = ('Pix2Poly WHU' + MODEL_SOURCE_SUFFIX, '已有轮廓' + MODEL_SOURCE_SUFFIX)
 
 
 def is_building_layer(layer):
@@ -14,6 +15,14 @@ def is_building_layer(layer):
 
 def building_layer_filter():
     return and_(Layer.type == 'geojson', Layer.category == BUILDING_LAYER_CATEGORY, Layer.source.endswith(MODEL_SOURCE_SUFFIX))
+
+
+def is_building_asset(asset):
+    return asset.type == 'geojson' and asset.source_kind == 'upload' and asset.source in BUILDING_ASSET_SOURCES
+
+
+def building_asset_filter():
+    return and_(Asset.type == 'geojson', Asset.source_kind == 'upload', Asset.source.in_(BUILDING_ASSET_SOURCES))
 
 
 def model_building_height(geometry_type, properties):
