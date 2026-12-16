@@ -417,18 +417,13 @@ onBeforeUnmount(() => { mounted = false; generation++; comparisonRequest++; clea
   <section class="oem-workspace" :class="{ 'has-map': route.page === 'select' }">
     <header class="oem-heading">
       <button v-if="route.page !== 'home'" class="back" @click="navigate(route.page === 'tasks' ? '/simulation' : '/simulation/oem')"><ArrowLeft :size="16" />{{ route.page === 'tasks' ? '专题入口' : '任务列表' }}</button>
-      <div><h1>{{ route.page === 'home' ? '仿真推演专题' : 'OEM 遥感解译' }}</h1><p>{{ route.page === 'home' ? '从地图选区到专题成果' : '卫星影像圈选 · 八类地表识别 · 分批补充成果' }}</p></div>
+      <div><h1>OEM 遥感解译</h1><p>卫星影像圈选 · 八类地表识别 · 分批补充成果</p></div>
       <button v-if="task && (route.page === 'select' || route.page === 'compare')" @click="navigate(taskPath(task.id))"><Plus :size="16" />添加范围</button>
     </header>
     <p v-if="error" role="alert" class="oem-error">{{ error }}<button @click="error = ''">关闭</button></p>
     <p v-if="notice" role="status" class="oem-notice">{{ notice }}</p>
     <OemOperations ref="operationsView" :active="active" @changed="managementChanged" />
-    <div v-if="route.page === 'home'" class="topic-grid">
-      <button class="topic-card panel" @click="navigate('/simulation/oem')"><span class="topic-icon"><ScanLine :size="28" /></span><strong>OEM 遥感解译</strong><span>圈选卫星影像，识别八类地表。分批补充范围，保存为可查询的地图图层。</span><b>进入专题 →</b></button>
-      <a class="topic-card panel" href="#/simulation/drainage"><span class="topic-icon"><Layers :size="28" /></span><strong>城市暴雨 · 排水方案比选</strong><span>加载平台图层与排水数据包，对比集中、分散和灰绿四情景，回放输水过程与全寿命评价。当前为模拟演示。</span><b>进入专题 →</b></a>
-      <a class="topic-card panel" href="#/simulation/buildings"><span class="topic-icon"><Layers :size="28" /></span><strong>建筑轮廓与高度</strong><span>圈选或上传定位影像，提取逐栋轮廓，核对估高后发布地图图层。</span><b>进入专题 →</b></a>
-    </div>
-    <section v-else-if="route.page === 'tasks'" class="tasks-content panel">
+    <section v-if="route.page === 'tasks'" class="tasks-content panel">
       <form class="create-task" @submit.prevent="createTask"><label for="new-oem-name">新建识别任务</label><input id="new-oem-name" v-model="newName" maxlength="120" required placeholder="输入任务名称，可使用任意名称" /><button class="primary-button" :disabled="!canAct || !newName.trim()"><Plus :size="16" />新建并选择范围</button></form>
       <div class="list-title"><h2>我的识别任务</h2><button :disabled="busy" @click="perform(loadTasks)"><RefreshCw :size="15" />刷新</button></div>
       <p v-if="!tasks.length" class="empty">还没有识别任务。新建任务后，在卫星地图上圈选范围。</p>
@@ -440,7 +435,7 @@ onBeforeUnmount(() => { mounted = false; generation++; comparisonRequest++; clea
       </article>
       <div v-if="totalTasks > 20" class="pager"><button :disabled="pageNumber === 1" @click="pageNumber--; perform(loadTasks)">上一页</button><span>{{ pageNumber }} / {{ Math.ceil(totalTasks / 20) }}</span><button :disabled="pageNumber * 20 >= totalTasks" @click="pageNumber++; perform(loadTasks)">下一页</button></div>
     </section>
-    <div v-else class="oem-body" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
+    <div v-else-if="route.page === 'select' || route.page === 'compare'" class="oem-body" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
       <button class="sidebar-toggle" aria-controls="oem-task-sidebar" :aria-label="sidebarCollapsed ? '展开任务侧栏' : '收起任务侧栏'" :title="sidebarCollapsed ? '展开任务侧栏' : '收起任务侧栏'" :aria-expanded="!sidebarCollapsed" @pointerdown.stop @click.stop="sidebarCollapsed = !sidebarCollapsed" @dblclick.stop><component :is="sidebarCollapsed ? ChevronRight : ChevronLeft" :size="18" /></button>
       <aside v-show="!sidebarCollapsed" id="oem-task-sidebar" class="oem-sidebar panel">
         <section class="oem-block"><div class="oem-block-heading"><h2>任务</h2><ActionMenu v-if="task" :label="`${task.name}任务更多操作`"><button class="danger" :disabled="!canAct" @click="askDeleteTasks([task.id])"><Trash2 :size="14" />删除任务及成果</button></ActionMenu></div><form @submit.prevent="renameTask"><label for="oem-task-name">任务名称</label><div class="field-row"><input id="oem-task-name" v-model="taskName" required maxlength="120" /><button :disabled="!canAct || taskName.trim() === task?.name">保存</button></div></form></section>

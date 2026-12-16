@@ -4,3 +4,6 @@ export const isBuildingsRoute = (hash: string) => /^#\/simulation\/buildings\/?(
 export function readWorkspacePage(hash: string): WorkspacePage {
   return hash === '#/data' ? 'data' : hash.startsWith('#/simulation') ? 'simulation' : 'map'
 }
+
+export const isFloodRoute = (hash: string) => /^#\/simulation\/flood\/?(?:\?.*)?$/.test(hash)
+export const isOemRoute = (hash: string) => /^#\/simulation\/oem(?:[/?]|$)/.test(hash)

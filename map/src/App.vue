@@ -20,7 +20,7 @@ import { getScene, saveScene } from './api/api'
 import type { SceneRecord } from './workspace/sceneTypes'
 import { mapViewURL, readWorkspaceAddress, workspaceError, workspaceParams, workspaceURL, type WorkspaceAddress, type WorkspaceCapture, type WorkspaceState } from './router/workspaceState'
 import { useLayerCatalog } from './composables/useLayerCatalog'
-import { isBuildingsRoute, isDrainageRoute, readWorkspacePage, type WorkspacePage } from './router/workspaceRoute'
+import { isFloodRoute, isOemRoute, isBuildingsRoute, isDrainageRoute, readWorkspacePage, type WorkspacePage } from './router/workspaceRoute'
 import type { CameraState, MapView } from './map/mapNavigation'
 import type { MapController } from './map/mapController'
 import { isEstimatedBuildingLayer } from './layers/layerTree'
@@ -30,6 +30,8 @@ import { defaultCampus, type CampusKey } from './map/campuses'
 const MapWorkspace = defineAsyncComponent(
   () => import('./views/MapWorkspace.vue'),
 )
+const SimulationWorkspace = defineAsyncComponent(() => import('./views/SimulationWorkspace.vue'))
+const FloodWorkspace = defineAsyncComponent(() => import('./flood/FloodWorkspace.vue'))
 const OemWorkspace = defineAsyncComponent(() => import('./views/OemWorkspace.vue'))
 const DrainageWorkspace = defineAsyncComponent(() => import('./views/DrainageWorkspace.vue'))
 const BuildingWorkspace = defineAsyncComponent(() => import('./views/BuildingWorkspace.vue'))
@@ -39,7 +41,9 @@ const buildingsActive = ref(isBuildingsRoute(window.location.hash))
 const drainageVisited = ref(drainageActive.value)
 const drainageCamera = ref<CameraState | null>(null)
 const mapVisited = ref(page.value === 'map')
-const simulationVisited = ref(page.value === 'simulation')
+const oemActive = ref(isOemRoute(window.location.hash))
+const floodActive = ref(isFloodRoute(window.location.hash))
+const simulationVisited = ref(oemActive.value)
 interface WorkspaceView {
   captureWorkspace: () => WorkspaceCapture
   restoreWorkspace: (scene: SceneRecord | null, address: WorkspaceAddress) => Promise<void>
@@ -119,6 +123,9 @@ const registeredCount = computed(
 )
 
 function synchronizePage() {
+  oemActive.value = isOemRoute(window.location.hash)
+  floodActive.value = isFloodRoute(window.location.hash)
+  if (oemActive.value) simulationVisited.value = true
   buildingsActive.value = isBuildingsRoute(window.location.hash)
   const nextDrainage = isDrainageRoute(window.location.hash)
   if (nextDrainage && !drainageActive.value && mapView.value?.isReady())
@@ -129,7 +136,7 @@ function synchronizePage() {
   if (page.value === next) return
   page.value = next
   if (page.value === 'map') mapVisited.value = true
-  if (page.value === 'simulation') simulationVisited.value = true
+  if (oemActive.value) simulationVisited.value = true
   showChooser.value = false
   showHelp.value = false
   showDialog.value = false
@@ -405,8 +412,10 @@ addressChanged()
       @delete-record="removeRecord"
       @refresh="refreshCatalog"
     />
-    <OemWorkspace v-if="simulationVisited" v-show="page === 'simulation' && !drainageActive && !buildingsActive"
-      :active="page === 'simulation' && !drainageActive && !buildingsActive" :backend="backend" @published="statsRevision++; refreshCatalog()" @view-task="viewTaskLayers" @manage-task="manageTaskLayers" />
+    <SimulationWorkspace v-if="page === 'simulation' && !oemActive && !floodActive && !drainageActive && !buildingsActive" />
+    <FloodWorkspace v-if="page === 'simulation' && floodActive" />
+    <OemWorkspace v-if="simulationVisited" v-show="page === 'simulation' && oemActive"
+      :active="page === 'simulation' && oemActive" :backend="backend" @published="statsRevision++; refreshCatalog()" @view-task="viewTaskLayers" @manage-task="manageTaskLayers" />
     <BuildingWorkspace v-if="page === 'simulation' && buildingsActive" :layers="layers"
       @published="statsRevision++; refreshCatalog()" @view-layer="viewBuildingLayer" />
     <DrainageWorkspace v-if="drainageVisited" v-show="page === 'simulation' && drainageActive"
