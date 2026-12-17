@@ -11,6 +11,7 @@ import os
 import shutil
 from pathlib import Path
 from threading import Event, RLock
+from time import perf_counter
 from typing import Optional
 from uuid import uuid4
 
@@ -22,7 +23,7 @@ from .inference import infer_geotiff
 from .predictors import load_models
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error.building")
 MAX_INPUT_BYTES = 256_000_000
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
@@ -34,8 +35,12 @@ def configured_inference():
     if device not in ("auto", "cpu", "cuda"):
         raise ValueError("BUILDING_DEVICE 应设为 auto、cpu 或 cuda")
     outlines, heights, selected_device = load_models(directory, device)
+
     def inference(path, *, footprints=None, cancelled=lambda: False):
-        return infer_geotiff(path, outline=partial(outlines, cancelled=cancelled),
+        def report_tiles(completed, total):
+            logger.info("Building job %s outline tiles=%d/%d", Path(path).parent.name, completed, total)
+
+        return infer_geotiff(path, outline=partial(outlines, cancelled=cancelled, progress=report_tiles),
                              height=partial(heights, cancelled=cancelled),
                              footprints=footprints, cancelled=cancelled)
     inference.device = selected_device
@@ -76,6 +81,8 @@ class Jobs:
         if footprints is not None:
             digest = hashlib.sha256(digest.encode() + footprints).hexdigest()
         with self.lock:
+            if self.stopping.is_set():
+                raise HTTPException(503, "建筑服务正在停止，请重试")
             if key:
                 for record in self.records.values():
                     if record["key"] == key:
@@ -102,6 +109,11 @@ class Jobs:
                 raise
             self.worker.submit(self.run, identity)
             return queued
+
+    def shutdown(self):
+        with self.lock:
+            self.stopping.set()
+        self.worker.shutdown(cancel_futures=True)
 
     def get(self, identity):
         with self.lock:
@@ -138,10 +150,12 @@ class Jobs:
         cancelled = lambda: self.stopping.is_set() or self.get(identity)["status"] == "cancelled"
         try:
             with self.lock:
-                if identity not in self.records or self.records[identity]["status"] != "queued":
+                if self.stopping.is_set() or identity not in self.records or self.records[identity]["status"] != "queued":
                     return
                 self.processing = identity
                 self.update(identity, status="running")
+            started = perf_counter()
+            logger.info("Building job %s started device=%s", identity, getattr(self.infer, "device", "unknown"))
             source = directory / "footprints.geojson"
             if source.is_file():
                 footprints = json.loads(source.read_bytes())
@@ -152,8 +166,11 @@ class Jobs:
                 result = self.infer(directory / "input.tif", cancelled=cancelled)
             with self.lock:
                 if self.records[identity]["status"] == "running":
+                    if self.stopping.is_set():
+                        raise InterruptedError("建筑服务正在停止")
                     write_json(directory / "buildings.geojson", result)
                     self.update(identity, status="succeeded")
+                    logger.info("Building job %s succeeded elapsed_s=%.2f", identity, perf_counter() - started)
         except InterruptedError:
             with self.lock:
                 if identity in self.records and self.records[identity]["status"] == "running":
@@ -189,8 +206,7 @@ def create_app(storage=None, load_inference=configured_inference, token=None):
         try:
             yield
         finally:
-            app.state.jobs.stopping.set()
-            app.state.jobs.worker.shutdown()
+            app.state.jobs.shutdown()
 
     app = FastAPI(title="建筑轮廓与高度推理服务", lifespan=lifespan)
 

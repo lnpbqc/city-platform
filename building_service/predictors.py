@@ -50,6 +50,7 @@ def load_outlines(checkpoint, device):
             # The upstream token loop calls predict once per token. Reuse the image features.
             predictor = SimpleNamespace(predict=lambda _, tokens: model.decoder.predict(encoded, tokens),
                                         scorenet1=model.scorenet1, scorenet2=model.scorenet2)
+            # The last step still provides the full feature sequence for vertex matching.
             tokens, matches = test_generate(predictor, batch, tokenizer, max_len=cfg.MAX_LEN - 1)
             vertices = postprocess(tokens, tokenizer)
             corners = torch.full((len(images), cfg.N_VERTICES, 2), tokenizer.PAD_code, dtype=torch.float32)
@@ -68,13 +69,15 @@ def tile_spans(length, size):
     return list(zip(starts, seams, seams[1:]))
 
 
-def predict_outlines(image, vectorize, side, pad_code, *, cancelled=lambda: False):
+def predict_outlines(image, vectorize, side, pad_code, *, cancelled=lambda: False, progress=None):
     rows, columns = image.shape[:2]
     canvas = np.pad(image, ((0, max(side - rows, 0)), (0, max(side - columns, 0)), (0, 0)), mode="edge")
     windows = [(y, x, north, west, south, east)
                for y, north, south in tile_spans(rows, side)
                for x, west, east in tile_spans(columns, side)]
     result = []
+    if progress is not None:
+        progress(0, len(windows))
     for offset in range(0, len(windows), 6):
         if cancelled():
             raise InterruptedError("建筑识别已取消")
@@ -92,6 +95,8 @@ def predict_outlines(image, vectorize, side, pad_code, *, cancelled=lambda: Fals
                     center = polygon.centroid
                     if west <= center.x < east and north <= center.y < south:
                         result.append(polygon)
+        if progress is not None:
+            progress(offset + len(batch), len(windows))
     return result
 
 

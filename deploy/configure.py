@@ -180,7 +180,7 @@ startsecs=3
 startretries=3
 stopasgroup=true
 killasgroup=true
-stopwaitsecs=120
+stopwaitsecs={30 if name == 'city-building' else 120}
 redirect_stderr=true
 stdout_logfile={literal(logs / (name + '.log'))}
 stdout_logfile_maxbytes=10MB

@@ -1,5 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 
 import numpy as np
@@ -13,6 +14,33 @@ from building_service.inference import infer_geotiff
 
 
 class BuildingInferenceTests(TestCase):
+    def test_decoder_prefix_matches_padded_reference_and_finishes_with_full_features(self):
+        import torch
+        from building_service.vendor.pix2poly.model import Decoder
+
+        cfg = SimpleNamespace(MAX_LEN=8, PAD_IDX=10)
+        decoder = Decoder(cfg, vocab_size=11, encoder_len=3, dim=8, num_heads=2, num_layers=2).eval()
+        memory = torch.arange(48, dtype=torch.float32).reshape(2, 3, 8) / 48
+        tokens = torch.tensor([[0, 1, 2, 3, 4, 5, 6], [0, 2, 3, 10, 4, 8, 10]])
+        with torch.inference_mode():
+            for length in (1, 4, 7):
+                with self.subTest(length=length):
+                    prefix = tokens[:, :length]
+                    padded = torch.nn.functional.pad(prefix, (0, 7 - length), value=cfg.PAD_IDX)
+                    expected, expected_features = decoder(memory, padded)
+                    logits, features = decoder.predict(memory, prefix)
+                    self.assertEqual(features.shape[1], length)
+                    torch.testing.assert_close(logits, expected[:, length - 1])
+                    torch.testing.assert_close(features, expected_features[:, :length])
+
+    def test_outline_progress_counts_completed_tiles(self):
+        from building_service.predictors import predict_outlines
+
+        progress = []
+        predict_outlines(np.zeros((600, 600, 3), dtype=np.uint8), lambda images: [[] for _ in images],
+                         224, -1, progress=lambda done, total: progress.append((done, total)))
+        self.assertEqual(progress, [(0, 16), (6, 16), (12, 16), (16, 16)])
+
     def test_height_cancellation_stops_before_the_next_tile(self):
         from building_service.predictors import predict_heights
         calls = []

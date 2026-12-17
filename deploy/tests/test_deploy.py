@@ -67,6 +67,8 @@ class ConfigureTests(unittest.TestCase):
                     self.assertIn('autostart=false', conf)
                     self.assertIn('%%', conf)
                     building = conf.split('[program:city-building]')[1].split('[program:')[0]
+                    self.assertIn('stopwaitsecs=30\n', building)
+                    self.assertEqual(conf.count('stopwaitsecs=120\n'), 4)
                 self.assertIn('building_service.api:app', building)
                 self.assertIn('18746', building)
                 self.assertIn('building_service', building)
@@ -127,26 +129,28 @@ class ConfigureTests(unittest.TestCase):
 
 @unittest.skipUnless(BASH and Path(BASH).exists(), 'Bash unavailable')
 class LinuxTests(unittest.TestCase):
-    def run_action(self, action, manager='systemd', services=(), fail='', state='STOPPED'):
+    def run_action(self, action, manager='systemd', services=(), fail='', state='STOPPED', failure_code=1):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'deploy.env').write_text('export CITY_MANAGER=' + manager + '\nexport CITY_DEPLOY_DIR=' + repr(root.as_posix()) + '\n')
             mock = root / 'mock'
             mock.mkdir()
-            for name in ('sudo', 'systemctl', 'supervisorctl', 'supervisord'):
+            for name in ('sudo', 'systemctl', 'supervisorctl', 'supervisord', 'timeout'):
                 script = mock / name
                 script.write_text('#!/usr/bin/env bash\n'
                     'if [[ "${0##*/}" == sudo ]]; then exec "$@"; fi\n'
+                    'if [[ "${0##*/}" == timeout ]]; then shift 2; exec "$@"; fi\n'
                     'echo "${0##*/} $*" >> "$TEST_LOG"\n'
                     'if [[ "${0##*/}" == supervisorctl && "$*" == *" status "* ]]; then echo "${@: -1} $TEST_STATE details"; [[ "$TEST_STATE" == RUNNING ]]; exit; fi\n'
-                    '[[ -z "$TEST_FAIL" || "$*" != *"$TEST_FAIL"* ]]\n')
+                    'if [[ -n "$TEST_FAIL" && "$*" == *"$TEST_FAIL"* ]]; then exit "$TEST_FAILURE_CODE"; fi\n')
                 script.chmod(0o755)
             log = root / 'calls'
             command = 'if command -v cygpath >/dev/null; then TEST_BIN="$(cygpath -u "$TEST_BIN")"; fi; export PATH="$TEST_BIN:$PATH"; bash "$TEST_SCRIPT" "$@"'
             result = subprocess.run([BASH, '-c', command, 'test', action, *services], env={**os.environ,
                 'CITY_DEPLOY_ENV': str(root / 'deploy.env'), 'TEST_BIN': mock.as_posix(),
                 'TEST_SCRIPT': (DEPLOY / 'city.sh').as_posix(), 'TEST_LOG': log.as_posix(),
-                'TEST_FAIL': fail, 'TEST_STATE': state}, capture_output=True, text=True)
+                'TEST_FAIL': fail, 'TEST_STATE': state, 'TEST_FAILURE_CODE': str(failure_code)},
+                capture_output=True, text=True, timeout=10)
             return result, log.read_text().splitlines() if log.exists() else []
 
     def test_systemd_restart_stops_everything_before_starting(self):
@@ -171,6 +175,15 @@ class LinuxTests(unittest.TestCase):
         result, calls = self.run_action('start', 'supervisor', ('building',))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(calls[-1].endswith('start city-building'))
+
+    def test_supervisor_stop_timeout_reports_progress_and_skips_restart(self):
+        result, calls = self.run_action('restart', 'supervisor', ('building',), fail='stop city-building',
+                                        state='RUNNING', failure_code=124)
+        self.assertEqual(result.returncode, 124)
+        self.assertIn('stop city-building', result.stderr)
+        self.assertIn('timed out', result.stderr)
+        self.assertTrue(calls[-1].endswith('stop city-building'))
+        self.assertFalse(any(' start ' in call for call in calls))
 
     def test_invalid_component_is_rejected_before_any_call(self):
         result, calls = self.run_action('stop', services=('unrelated',))

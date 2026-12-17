@@ -11,6 +11,15 @@ case "$CITY_MANAGER" in systemd|supervisor) ;; *) echo 'Invalid CITY_MANAGER in 
 selected=("$@")
 if ((${#selected[@]} == 0)); then selected=(tile oem building backend web); fi
 
+supervisor_command() {
+  local seconds="$1" config="$2" operation="$3" service="$4" result=0
+  timeout --kill-after=2s "${seconds}s" supervisorctl -c "$config" "$operation" "$service" || result=$?
+  if ((result == 124 || result == 137)); then
+    printf 'Supervisor timed out after %ss: %s %s\n' "$seconds" "$operation" "$service" >&2
+  fi
+  return "$result"
+}
+
 invoke() {
   local operation="$1" component="$2" service="city-$2"
   if [[ "$CITY_MANAGER" == systemd ]]; then
@@ -21,18 +30,26 @@ invoke() {
       *) sudo systemctl "$operation" "$service" ;;
     esac
   else
-    local config="$CITY_DEPLOY_DIR/supervisord.conf" state
+    local config="$CITY_DEPLOY_DIR/supervisord.conf" state state_result=0 seconds=30
     case "$operation" in
       logs) tail -n 80 "$CITY_DEPLOY_DIR/logs/$service.log" ;;
       start|stop)
+        printf '[city] %s %s\n' "$operation" "$service" >&2
         # Supervisor treats an already-running/stopped program as an error.
-        state="$(supervisorctl -c "$config" status "$service" 2>&1)" || {
-          [[ "$state" == "$service "* && "$state" != *ERROR* ]] || { echo "$state" >&2; return 1; }
-        }
+        state="$(supervisor_command 5 "$config" status "$service" 2>&1)" || state_result=$?
+        if ((state_result == 124 || state_result == 137)) ||
+          { ((state_result != 0)) && [[ "$state" != "$service "* || "$state" == *ERROR* ]]; }; then
+          printf '%s\n' "$state" >&2
+          return "$state_result"
+        fi
         if [[ "$operation" == start && "$state" == *' RUNNING '* ]]; then return; fi
         if [[ "$operation" == stop && ( "$state" == *' STOPPED '* || "$state" == *' EXITED '* || "$state" == *' FATAL '* ) ]]; then return; fi
-        supervisorctl -c "$config" "$operation" "$service" ;;
-      status) supervisorctl -c "$config" status "$service" ;;
+        if [[ "$operation" == stop ]]; then
+          seconds=135
+          if [[ "$component" == building ]]; then seconds=45; fi
+        fi
+        supervisor_command "$seconds" "$config" "$operation" "$service" ;;
+      status) supervisor_command 5 "$config" status "$service" ;;
     esac
   fi
 }

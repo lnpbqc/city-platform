@@ -255,7 +255,7 @@ git pull --ff-only
 git diff ORIG_HEAD HEAD -- map_back/.env.example oem_service/.env.example building_service/.env.example map/.env.example
 ```
 
-首次增加建筑服务且未配置时，将 `building_service/.env.example` 复制为 `building_service/.env`。在 `map_back/.env` 添加 `BUILDING_SERVICE_URL=http://127.0.0.1:18746` 和 `BUILDING_SERVICE_TOKEN`，将同一个建筑令牌填入 `building_service/.env` 的 `BUILDING_TOKEN`。已有配置只补缺项。
+按配置示例的差异补充现有配置中的新增项。
 
 ### 4.3 同步依赖、构建
 
@@ -269,44 +269,11 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
-沿用首次部署的设备。使用 GPU 时执行以下命令。
-
-```bash
-cd "$CITY_REPO/oem_service"
-uv sync --python 3.11 --locked --no-dev --no-install-package torch --inexact
-uv pip install --python .venv/bin/python "torch==2.7.1+cu128" --index-url https://download.pytorch.org/whl/cu128
-uv run --no-sync python -c "import sys, torch; print(sys.executable, torch.__version__, torch.cuda.is_available()); assert torch.cuda.is_available()"
-cd "$CITY_REPO"
-uv sync --project building_service --locked --no-dev --extra cuda
-uv run --no-sync --project building_service python -c "import sys, torch; print(sys.executable, torch.__version__, torch.cuda.is_available()); assert torch.cuda.is_available()"
-uv run --no-sync --project building_service python -m building_service.prepare_models
-```
-
-使用 CPU 时执行以下命令。
-
-```bash
-cd "$CITY_REPO/oem_service"
-uv sync --python 3.11 --locked --no-dev
-cd "$CITY_REPO"
-uv sync --project building_service --locked --no-dev --extra cpu
-uv run --no-sync --project building_service python -m building_service.prepare_models
-```
-
-建筑服务自动复用校验通过的权重。下载失败时，按[建筑模型手动下载](部署运维参考.md#建筑模型手动下载)处理。OEM 权重需要更新时，在 `oem_service/` 执行 `uv run --no-sync python scripts/download_models.py --model all`。
+模型服务的依赖或权重有变化时，按前面的对应部署步骤更新；普通代码更新无需重新准备模型。
 
 ### 4.4 迁移、启动、检查
 
-首次接入建筑服务时，以下命令会重新生成部署配置并加载新增服务。后续更新沿用已注册的配置。
-
 ```bash
-cd "$CITY_REPO"
-if ! test -f /etc/systemd/system/city-building.service; then
-  python deploy/configure.py systemd --replace
-  sudo install -m 644 "$CITY_DEPLOY_DIR"/city-{building,backend}.service /etc/systemd/system/
-  sudo systemd-analyze verify /etc/systemd/system/city-{building,backend}.service
-  sudo systemctl daemon-reload
-  sudo systemctl enable city-building
-fi
 cd "$CITY_REPO/map_back"
 python -m alembic upgrade head
 python "$CITY_REPO/deploy/configure.py" permissions

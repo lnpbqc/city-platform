@@ -1,5 +1,9 @@
 """Turn model polygons in image pixels into WGS84 buildings with candidate heights."""
 
+import logging
+from pathlib import Path
+from time import perf_counter
+
 import numpy as np
 import rasterio
 from rasterio.enums import ColorInterp
@@ -11,6 +15,7 @@ from shapely.geometry import box, mapping, shape
 from shapely.ops import unary_union
 
 
+logger = logging.getLogger("uvicorn.error.building")
 MAX_VALID_IMAGE_SIDE = 4096
 
 
@@ -106,9 +111,19 @@ def infer_geotiff(path, outline, height, *, footprints=None, cancelled=lambda: F
     rgb, valid, transform, crs = read_geotiff(path)
     if cancelled():
         raise InterruptedError("建筑推理已取消")
-    if footprints is not None:
-        return estimate_supplied(footprints, rgb, valid, transform, crs, height, cancelled)
+    job_id = Path(path).parent.name
     rows, columns = valid.shape
+    logger.info("Building job %s image width=%d height=%d", job_id, columns, rows)
+
+    def timed_height(image):
+        logger.info("Building job %s height started", job_id)
+        started = perf_counter()
+        estimates = height(image)
+        logger.info("Building job %s height completed elapsed_s=%.2f", job_id, perf_counter() - started)
+        return estimates
+
+    if footprints is not None:
+        return estimate_supplied(footprints, rgb, valid, transform, crs, timed_height, cancelled)
     valid_region = box(0, 0, columns, rows)
     if not valid.all():
         valid_region = unary_union([
@@ -130,7 +145,7 @@ def infer_geotiff(path, outline, height, *, footprints=None, cancelled=lambda: F
 
     if cancelled():
         raise InterruptedError("建筑估高已取消")
-    estimates = height(rgb)
+    estimates = timed_height(rgb)
     if estimates.shape != valid.shape:
         raise ValueError("估高栅格与输入影像尺寸不一致")
     usable = valid & np.isfinite(estimates)

@@ -1,19 +1,60 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
 from time import monotonic, sleep
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from fastapi.testclient import TestClient
 
-from building_service.api import configured_inference, create_app
+from building_service.api import Jobs, configured_inference, create_app
 
 
 EMPTY_RESULT = {"type": "FeatureCollection", "features": []}
 
 
 class JobApiTests(TestCase):
+    def test_shutdown_cancels_queued_work_and_restart_allows_retry(self):
+        started, release, pending_done = Event(), Event(), Event()
+        calls = []
+
+        def infer(path, *, cancelled):
+            calls.append(path.parent.name)
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError('test did not release running predictor')
+            return EMPTY_RESULT
+
+        root = Path(self.storage)
+        jobs = Jobs(root, infer)
+        running = jobs.submit(b'image', 'running')['id']
+        stopper = None
+        try:
+            self.assertTrue(started.wait(2))
+            queued = jobs.submit(b'image', 'queued')['id']
+            marker = jobs.worker.submit(lambda: None)
+            marker.add_done_callback(lambda _: pending_done.set())
+            stopper = Thread(target=jobs.shutdown)
+            stopper.start()
+            self.assertTrue(pending_done.wait(2))
+            self.assertTrue(marker.cancelled())
+            self.assertTrue(stopper.is_alive())
+        finally:
+            release.set()
+            if stopper is not None:
+                stopper.join(5)
+            else:
+                jobs.worker.shutdown()
+        self.assertFalse(stopper.is_alive())
+        self.assertEqual(calls, [running])
+        self.assertFalse((root / running / 'buildings.geojson').exists())
+
+        with TestClient(create_app(root, lambda: lambda _, **kwargs: EMPTY_RESULT)) as client:
+            self.wait_for(client, running, 'failed')
+            self.wait_for(client, queued, 'failed')
+            retry = self.submit(client, key='retry-after-shutdown').json()['id']
+            self.wait_for(client, retry, 'succeeded')
+
     def test_cancel_signal_reaches_predictor_and_allows_deletion(self):
         started, release, stopped = Event(), Event(), Event()
         def infer(_, *, cancelled):
@@ -70,7 +111,7 @@ class JobApiTests(TestCase):
         self.assertIs(arguments['cancelled'], cancelled)
         arguments['outline']('pixels')
         arguments['height']('pixels')
-        outline.assert_called_once_with('pixels', cancelled=cancelled)
+        outline.assert_called_once_with('pixels', cancelled=cancelled, progress=ANY)
         height.assert_called_once_with('pixels', cancelled=cancelled)
 
     def submit(self, client, payload=b"test raster", key="trial"):

@@ -128,12 +128,10 @@ class Decoder(nn.Module):
 
     def predict(self, encoder_out, tgt):
         length = tgt.size(1)
-        padding = torch.ones((tgt.size(0), self.cfg.MAX_LEN-length-1), device=tgt.device).fill_(self.cfg.PAD_IDX).long()
-        tgt = torch.cat([tgt, padding], dim=1)
         tgt_mask, tgt_padding_mask = create_mask(tgt, self.cfg.PAD_IDX)
         tgt_embedding = self.embedding(tgt)
         tgt_embedding = self.decoder_pos_drop(
-            tgt_embedding + self.decoder_pos_embed
+            tgt_embedding + self.decoder_pos_embed[:, :length]
         )
 
         encoder_out = self.encoder_pos_drop(
@@ -151,7 +149,7 @@ class Decoder(nn.Module):
         )
 
         preds = preds.transpose(0, 1)
-        return self.output(preds)[:, length-1, :], preds
+        return self.output(preds[:, -1]), preds
 
 
 class EncoderDecoder(nn.Module):
