@@ -68,7 +68,7 @@ def tile_spans(length, size):
     return list(zip(starts, seams, seams[1:]))
 
 
-def predict_outlines(image, vectorize, side, pad_code):
+def predict_outlines(image, vectorize, side, pad_code, *, cancelled=lambda: False):
     rows, columns = image.shape[:2]
     canvas = np.pad(image, ((0, max(side - rows, 0)), (0, max(side - columns, 0)), (0, 0)), mode="edge")
     windows = [(y, x, north, west, south, east)
@@ -76,8 +76,12 @@ def predict_outlines(image, vectorize, side, pad_code):
                for x, west, east in tile_spans(columns, side)]
     result = []
     for offset in range(0, len(windows), 6):
+        if cancelled():
+            raise InterruptedError("建筑识别已取消")
         batch = windows[offset:offset + 6]
         polygons = vectorize([canvas[y:y + side, x:x + side] for y, x, *_ in batch])
+        if cancelled():
+            raise InterruptedError("建筑识别已取消")
         for (y, x, north, west, south, east), candidates in zip(batch, polygons, strict=True):
             for points in candidates:
                 xy = points[points[:, 0] != pad_code].cpu().numpy()[:, ::-1] + (x, y)
@@ -117,7 +121,7 @@ def height_starts(length, side):
     return [round(last * i / steps) for i in range(steps + 1)]
 
 
-def predict_heights(image, predict):
+def predict_heights(image, predict, *, cancelled=lambda: False):
     rows, columns = image.shape[:2]
     side = min(1022, ((max(rows, columns) + 13) // 14) * 14)
     canvas = np.pad(image, ((0, max(side - rows, 0)), (0, max(side - columns, 0)), (0, 0)), mode="edge")
@@ -127,8 +131,12 @@ def predict_heights(image, predict):
     coverage = np.zeros_like(estimate)
     for y in height_starts(canvas.shape[0], side):
         for x in height_starts(canvas.shape[1], side):
+            if cancelled():
+                raise InterruptedError("建筑估高已取消")
             window = np.s_[y:y + side, x:x + side]
             estimate[window] += predict((canvas[window].astype(np.float32) - mean) / std)
+            if cancelled():
+                raise InterruptedError("建筑估高已取消")
             coverage[window] += 1
     estimate /= coverage
     return estimate[:rows, :columns]

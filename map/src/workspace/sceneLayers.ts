@@ -8,6 +8,7 @@ export const sceneTilesPlacement = (state: SceneLayerState) => tilesPlacement(st
 
 export const captureLayers = (layers: MapLayer[]): SceneLayerState[] => layers.map((layer, index) => ({
   layer_id: layer.id,
+  ...(layer.building_display ? { building_display: layer.building_display } : {}),
   name: layer.name,
   category: layer.category,
   ...(layer.group_id ? { group_id: layer.group_id, group_name: layer.group_name, class_id: layer.class_id } : {}),
@@ -28,6 +29,7 @@ export async function prepareSceneLayers(states: SceneLayerState[], catalog: Map
     const layer = mapLayer({ id: state.layer_id, name: state.name ?? metadata?.name ?? asset?.name ?? '底图', category: asset ? state.category ?? metadata?.category ?? '专题' : '底图',
       type: asset?.type === '3dtiles' ? '3dtiles' : 'geojson', url: asset?.entry_url ?? '', source: asset?.source ?? '',
       asset_id: asset?.asset_id, asset_version: asset?.version, asset_source_kind: asset?.source_kind,
+      building_display: state.building_display ?? metadata?.building_display,
       group_id: state.group_id, group_name: state.group_name, class_id: state.class_id,
       tiles_calibrated: asset?.tiles_calibrated, tiles_revision: asset?.revision, tiles_terrain_anchor: asset?.tiles_terrain_anchor,
       map_attached: state.map_attached, map_visible: state.map_visible, map_opacity: state.map_opacity, road_max_level: state.road_max_level ?? 2,
@@ -38,8 +40,10 @@ export async function prepareSceneLayers(states: SceneLayerState[], catalog: Map
     layer.order = state.order
     if (!asset) layer.object_count = 0
     layer.static = true
-    layer.unit = metadata?.unit
-    layer.legend = metadata?.legend
+    if (layer.building_display !== 'heatmap') {
+      layer.unit = metadata?.unit
+      layer.legend = metadata?.legend
+    }
     if (asset?.type === 'geojson') {
       const times = await getLayerTimes(layer.id, { asset_id: asset.asset_id, version: asset.version }, signal)
       layer.static = times.length === 0

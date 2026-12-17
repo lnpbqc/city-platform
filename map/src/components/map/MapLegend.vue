@@ -10,7 +10,7 @@ const legend = computed(() => props.layers.flatMap(layer => {
   const bins = layer.legend?.filter(item => item.label !== '缺测') ?? []
   if (new Set(bins.map(item => item.color)).size < 2) return []
   const unit = layer.unit && !bins.every(item => item.label.endsWith(` ${layer.unit}`)) ? layer.unit : ''
-  return [{ id: layer.id, name: layer.name, unit, bins, missing: layer.legend?.some(item => item.label === '缺测') }]
+  return [{ id: layer.id, name: layer.name, unit, bins, heatmap: layer.building_display === 'heatmap', missing: layer.legend?.some(item => item.label === '缺测') }]
 }))
 </script>
 
@@ -28,6 +28,10 @@ const legend = computed(() => props.layers.flatMap(layer => {
     <div v-show="showLegend" :id="entriesId" class="legend-entries map-panel-scroll" tabindex="0" aria-label="专题颜色分档">
       <div v-for="layer in legend" :key="layer.id" class="legend-layer">
         <strong>{{ layer.name }} <small v-if="layer.unit">{{ layer.unit }}</small></strong>
+        <template v-if="layer.heatmap">
+          <small>邻域平均建筑高度</small>
+          <div class="height-gradient" :style="{ background: `linear-gradient(to right, ${layer.bins.map(item => `${item.color} ${Number(item.value) / 2}%`).join(', ')})` }"></div>
+        </template>
         <span v-for="(item, index) in layer.bins" :key="index"><i :style="{ background: item.color }" aria-hidden="true"></i>{{ item.label }}</span>
         <small v-if="layer.missing" class="legend-missing">缺测不绘制</small>
       </div>
@@ -74,6 +78,7 @@ const legend = computed(() => props.layers.flatMap(layer => {
 }
 .legend-entries:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .legend-layer { display: grid; gap: 6px; }
+.height-gradient { height: 12px; border-radius: 3px; }
 .legend-layer strong { font-weight: 500; }
 .legend-layer small { color: #63758b; }
 .legend-layer strong small { margin-left: 4px; }

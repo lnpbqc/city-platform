@@ -1,6 +1,6 @@
 # Linux 非 systemd 部署
 
-适用于 Ubuntu 容器等非 systemd 环境，使用 Supervisor 管理五项服务，通过 IP 和映射端口提供 HTTP。
+适用于 Ubuntu 容器等非 systemd 环境，使用 Supervisor 管理五项服务，默认通过 IP 和映射端口提供 HTTP。
 
 本手册包含切片、OEM 遥感解译、建筑轮廓与高度、后端和前端的安装与更新。两个推理服务各用独立的 Python 3.11 环境。
 
@@ -71,8 +71,8 @@ nano map_back/.env oem_service/.env building_service/.env map/.env.local
 
 | 文件 | 配置 |
 | --- | --- |
-| `map_back/.env` | `OEM_SERVICE_URL=http://127.0.0.1:18745`，`OEM_SERVICE_TOKEN=第一行令牌` |
-| `map_back/.env` | `BUILDING_SERVICE_URL=http://127.0.0.1:18746`，`BUILDING_SERVICE_TOKEN=第二行令牌` |
+| `map_back/.env` | `OEM_SERVICE_URL=http://127.0.0.1:18745`，`OEM_SERVICE_TOKEN=fybpWfGWD6W64lZk5od9XvKQHFK7cqd6BQVq7bvsrHE 第一行令牌` |
+| `map_back/.env` | `BUILDING_SERVICE_URL=http://127.0.0.1:18746`，`BUILDING_SERVICE_TOKEN=Bj4FH8SeBlf6AHNK5L3AZtSsc2H-Fu-oyByGOSGIS3U 第二行令牌` |
 | `oem_service/.env` | `OEM_SERVICE_TOKEN=第一行令牌`，`OEM_DEVICE=cuda:0` 或 `cpu` |
 | `building_service/.env` | `BUILDING_TOKEN=第二行令牌`，`BUILDING_DEVICE=cuda` 或 `cpu`，也可保留 `auto` |
 | `map/.env.local` | 选择 `VITE_BASEMAP_PROVIDER=cesium` 或 `tianditu`，填写对应的浏览器端 Token 或 Key |
@@ -136,7 +136,7 @@ building_service/models/
 └── RS3DAda_vitl_DPT_height.pth
 ```
 
-模型服务器不可达时，可将已校验的两份文件复制到上述位置，再运行模型准备命令。自定义了 `BUILDING_MODEL_DIR` 时复制到配置的目录。
+准备命令下载失败时，按[建筑模型手动下载](部署运维参考.md#建筑模型手动下载)获取两份权重并校验。
 
 下载依赖或权重需要代理时，将下面的示例地址改为可达的代理地址，再重试下载命令。
 
@@ -170,6 +170,8 @@ python -m alembic upgrade head
 ### 2.5 注册并启动服务
 
 平台需将节点 TCP 端口映射到容器的 80，并放行外层防火墙。例如节点 65001 → 容器 80，对外访问地址为 `http://节点IP:65001`。容器内不启用 UFW。
+
+使用域名提供 HTTPS 时，按 [Caddy 开启公网 HTTPS](部署运维参考.md#caddy-开启公网-https) 设置公网 80／443 映射，再把 `$CITY_DEPLOY_DIR/Caddyfile` 的站点地址改为域名。
 
 安装 Caddy：
 
@@ -243,7 +245,7 @@ bash deploy/city.sh restart
 
 ## 4. 后续更新
 
-按顺序执行以下步骤。若曾单独启动建筑服务，先停止该进程，确保 18746 端口可用。
+按顺序执行以下步骤。
 
 ### 4.1 恢复环境、停止应用
 
@@ -299,7 +301,7 @@ uv sync --project building_service --locked --no-dev --extra cpu
 uv run --no-sync --project building_service python -m building_service.prepare_models
 ```
 
-建筑服务自动复用校验通过的权重。OEM 权重需要更新时，在 `oem_service/` 执行 `uv run --no-sync python scripts/download_models.py --model all`。
+建筑服务自动复用校验通过的权重。下载失败时，按[建筑模型手动下载](部署运维参考.md#建筑模型手动下载)处理。OEM 权重需要更新时，在 `oem_service/` 执行 `uv run --no-sync python scripts/download_models.py --model all`。
 
 ### 4.4 迁移、启动、检查
 

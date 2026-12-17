@@ -18,6 +18,7 @@ class CameraState(BaseModel):
 
 class SceneLayerState(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    building_display: Literal['model', 'heatmap'] | None = None
     layer_id: str = Field(min_length=1)
     name: str | None = Field(default=None, max_length=120)
     category: str | None = Field(default=None, max_length=80)
@@ -37,7 +38,7 @@ class SceneLayerState(BaseModel):
     @model_serializer(mode='wrap')
     def serialize_layer(self, handler):
         result = handler(self)
-        for key in ('name', 'category', 'group_id', 'group_name', 'class_id'):
+        for key in ('name', 'category', 'group_id', 'group_name', 'class_id', 'building_display'):
             if result.get(key) is None:
                 result.pop(key, None)
         if self.tiles_align_to_terrain is None:

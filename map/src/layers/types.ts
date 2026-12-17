@@ -1,4 +1,5 @@
 import type { DisplayKind, DisplaySummary } from '../map/displayRules'
+import { heightStops, type HeightHeatmap } from '../map/heightHeatmap.ts'
 export interface RenderDescriptor {
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   key?: string
@@ -34,6 +35,7 @@ export function sameTilesPlacement(left: TilesPlacement, right: TilesPlacement) 
 }
 
 export interface LayerRecord extends TilesPlacement {
+  building_display?: 'model' | 'heatmap'
   origin?: 'ordinary' | 'simulation'
   task_id?: string | null
   display_summary?: DisplaySummary | null
@@ -194,6 +196,7 @@ export interface LayerCatalogRecord extends Omit<LayerRecord, 'type' | 'url'> {
   order: number
 }
 export interface MapLayer extends LayerRecord {
+  heightHeatmap?: HeightHeatmap
   flatBuildingPreview?: boolean
   tilesModelOrigin?: TilesGroundAnchor | null
   tilesTerrainNotice?: string
@@ -343,6 +346,7 @@ export function mapLayer(record: LayerRecord | LayerCatalogRecord, builtin = fal
           : record.type === '3dtiles' || record.id === 'campus-buildings'
             ? '#9eafc1'
             : '#347af0'),
+    ...(record.building_display === 'heatmap' ? { unit: '米', legend: [...heightStops, { label: '缺测', color: 'transparent' }] } : {}),
   }
 }
 import { campuses, defaultCampus, type CampusKey } from '../map/campuses.ts'

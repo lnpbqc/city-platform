@@ -11,6 +11,8 @@ import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import OemImageRegistration from '../oem/OemImageRegistration.vue'
 import { captureAvailableTiles, capturePlan, type ImagerySource } from '../oem/imageryCapture'
 import type { ImagePlacement, OemBatch, PlacementPreview } from '../oem/types'
+import type { HeightHeatmap } from '../map/heightHeatmap'
+import MapLegend from '../components/map/MapLegend.vue'
 
 const props = defineProps<{ layers: MapLayer[] }>()
 const emit = defineEmits<{ published: []; viewLayer: [id: string]; viewAsset: [id: string] }>()
@@ -29,7 +31,12 @@ const base = '/api/buildings/jobs'
 const labels: Record<Status, string> = { prepared: '待提交', queued: '等待推理', running: '识别中', succeeded: '识别完成', failed: '失败', cancelled: '已取消' }
 const host = ref<HTMLElement>()
 const jobs = ref<Job[]>([]), current = ref<Job | null>(null)
-const imageSource = ref<'map' | 'upload'>('map')
+const imageSource = ref<'map' | 'upload' | 'existing'>('map')
+const workMode = ref<'model' | 'heatmap'>('model')
+const heatmapData = shallowRef<HeightHeatmap | null>(null)
+const previewLayers = shallowRef<MapLayer[]>([])
+const heatOpacity = ref(.6)
+const completedJobs = computed(() => jobs.value.filter(job => job.status === 'succeeded'))
 const draft = ref<Pick<OemBatch, 'id' | 'image_info' | 'image_url'> | null>(null)
 const vertexCount = ref(0)
 const plan = shallowRef<ReturnType<typeof capturePlan> | null>(null)
@@ -44,7 +51,8 @@ const selection = ref<Selection | null>(null)
 const notice = ref(''), error = ref(''), busy = ref(false), drawing = ref(false)
 const published = ref<LayerRecord | null>(null)
 const publishedLayer = computed(() => current.value && (
-  props.layers.find(item => item.asset_id === current.value?.id) ?? published.value
+  props.layers.find(item => item.asset_id === current.value?.id && (item.building_display ?? 'model') === workMode.value)
+    ?? (published.value?.building_display === workMode.value ? published.value : null)
 ))
 const taskTimeFormat = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -65,7 +73,7 @@ const footprintFile = shallowRef<File>()
 const footprintLayers = computed(() => props.layers.filter(item =>
   item.type === 'geojson' && item.static !== false && item.asset_id && item.asset_version && item.asset_source_kind !== 'external'))
 const selectedLayer = computed(() => footprintLayers.value.find(item => item.id === footprintSource.value))
-const ready = computed(() => mode.value === 'auto' || !!(footprintSource.value ? selectedLayer.value : footprintFile.value))
+const ready = computed(() => workMode.value === 'heatmap' || mode.value === 'auto' || !!(footprintSource.value ? selectedLayer.value : footprintFile.value))
 let controller: MapController | undefined
 let source: ImagerySource | undefined, file: File | undefined, layer: MapLayer | undefined
 let captureKey = '', uploadKey = '', revision = 0, alive = true
@@ -114,6 +122,8 @@ function schedule() {
 }
 
 function clearResult() {
+  heatmapData.value = null
+  previewLayers.value = []
   if (layer) controller?.remove(layer)
   layer = undefined
   previewCount.value = null
@@ -122,6 +132,25 @@ function clearResult() {
 }
 
 async function showResult(job: Job, version: number, white = false) {
+  if (workMode.value === 'heatmap') {
+    if (!job.artifact_url || !controller || version !== revision) return
+    const grid = await request<HeightHeatmap>(`${base}/${job.id}/heatmap`)
+    if (!alive || version !== revision) return
+    clearResult()
+    heatmapData.value = grid
+    if (!grid.building_count || !grid.bounds) return
+    const preview = mapLayer({ id: `${job.id}-heatmap-preview`, type: 'geojson', url: '',
+      name: '高度热图', category: '建筑轮廓与高度', source: '模型估算', building_display: 'heatmap', map_opacity: heatOpacity.value })
+    preview.heightHeatmap = grid
+    layer = preview
+    await controller.load(preview)
+    if (!alive || version !== revision || layer !== preview) return
+    if (preview.status === 'error') throw new Error(preview.error)
+    previewLayers.value = [preview]
+    previewCount.value = grid.building_count
+    focus(grid.bounds)
+    return
+  }
   const id = white ? `${job.id}-height-preview` : job.id
   if (!job.artifact_url || !controller || layer?.id === id || version !== revision) return
   const result = await request<FeatureCollection>(job.artifact_url)
@@ -177,7 +206,7 @@ function chooseFootprints(event: Event) {
 }
 
 function attachFootprints(form: FormData) {
-  if (mode.value === 'auto') return
+  if (workMode.value === 'heatmap' || mode.value === 'auto') return
   const source = selectedLayer.value
   if (source?.asset_id && source.asset_version) {
     form.append('footprint_asset_id', source.asset_id)
@@ -222,7 +251,7 @@ async function previewFootprints() {
   })
 }
 
-function switchImageSource(value: 'map' | 'upload') {
+function switchImageSource(value: 'map' | 'upload' | 'existing') {
   if (imageSource.value === value) return
   clearArea()
   imageSource.value = value
@@ -388,7 +417,7 @@ async function deleteJob() {
 async function publish() {
   await act(async () => {
     if (!current.value) return
-    published.value = await request<LayerRecord>(`${base}/${current.value.id}/publish`, { method: 'POST' })
+    published.value = await request<LayerRecord>(`${base}/${current.value.id}/publish?display=${workMode.value}`, { method: 'POST' })
     emit('published')
   })
 }
@@ -403,6 +432,25 @@ async function loadJobs() {
   const list = await request<Job[]>(base)
   if (alive) jobs.value = list
 }
+
+async function switchWorkMode(value: 'model' | 'heatmap') {
+  if (value === workMode.value) return
+  await act(async () => {
+    workMode.value = value
+    if (imageSource.value === 'existing') imageSource.value = 'map'
+    captureKey = randomUUID()
+    const version = ++revision
+    clearTimeout(timer)
+    clearResult()
+    selection.value = null
+    try { if (current.value) await showResult(current.value, version) }
+    finally { schedule() }
+  })
+}
+
+watch(heatOpacity, value => {
+  if (layer?.building_display === 'heatmap') { layer.opacity = value; controller?.appearance(layer) }
+})
 
 watch(draft, async value => {
   controller?.setActive(!value)
@@ -428,17 +476,21 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
     <header class="building-heading">
       <a href="#/simulation"><ArrowLeft :size="16" />专题入口</a>
       <h1>建筑轮廓与高度</h1>
+      <div class="mode-switch work-mode" role="group" aria-label="工作模式">
+        <button :aria-pressed="workMode === 'model'" :disabled="busy || drawing || !!draft" @click="switchWorkMode('model')">建筑建模</button>
+        <button :aria-pressed="workMode === 'heatmap'" :disabled="busy || drawing || !!draft" @click="switchWorkMode('heatmap')">高度热图</button>
+      </div>
     </header>
 
     <p v-if="error" role="alert" class="building-error">{{ error }}</p>
     <section v-if="draft" class="panel registration">
-      <button type="button" @click="draft = null; file = undefined"><ArrowLeft :size="16" />返回建模</button>
+      <button type="button" @click="draft = null; file = undefined"><ArrowLeft :size="16" />{{ workMode === 'heatmap' ? '返回高度热图' : '返回建模' }}</button>
       <OemImageRegistration :key="draft.id" :batch="draft" :active="true" :preview-image="previewImage" :confirm-image="confirmImage" />
     </section>
 
     <div v-show="!draft" class="building-content">
       <aside class="building-sidebar" aria-label="建模设置与结果">
-        <section class="building-card setup-card">
+        <section v-if="workMode === 'model'" class="building-card setup-card">
           <h2>建模方式</h2>
           <div class="mode-switch" role="group" aria-label="建模方式">
             <button :aria-pressed="mode === 'auto'" :disabled="busy || drawing" @click="mode = 'auto'">
@@ -465,7 +517,7 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
         </section>
 
         <section class="building-card imagery-card">
-          <h2>影像来源</h2>
+          <h2>{{ workMode === 'heatmap' ? '热图来源' : '影像来源' }}</h2>
           <div class="mode-switch" role="group" aria-label="影像来源">
             <button :aria-pressed="imageSource === 'map'" :disabled="busy || drawing" @click="switchImageSource('map')">
               <Map :size="16" />地图圈选
@@ -473,6 +525,7 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
             <button :aria-pressed="imageSource === 'upload'" :disabled="busy || drawing" @click="switchImageSource('upload')">
               <FileImage :size="16" />上传影像
             </button>
+            <button v-if="workMode === 'heatmap'" :aria-pressed="imageSource === 'existing'" :disabled="busy || drawing" @click="switchImageSource('existing')">已有估高结果</button>
           </div>
 
           <p v-if="!ready" class="next-step">先选择建筑轮廓</p>
@@ -490,7 +543,7 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
               </div>
               <p v-if="captureLimit" class="area-warning" role="alert">{{ captureLimit }}</p>
               <button v-if="plan" class="primary-button full" :disabled="busy || !!captureLimit" @click="submitCapture">
-                <ScanLine :size="16" />{{ mode === 'provided' ? '按轮廓估高' : '识别选区' }}
+                <ScanLine :size="16" />{{ workMode === 'heatmap' ? '生成高度热图' : mode === 'provided' ? '按轮廓估高' : '识别选区' }}
               </button>
               <button v-if="captureLimit && plan && source && plan.level > (source.provider.minimumLevel ?? 0)"
                 class="soft-button" :disabled="busy" @click="lowerImageryLevel">降低一级影像分辨率</button>
@@ -503,13 +556,31 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
               <Pentagon :size="16" />绘制多边形
             </button>
           </template>
-          <template v-else>
+          <template v-else-if="imageSource === 'upload'">
             <label class="file-control" :class="{ disabled: busy }">
               <Upload :size="16" /><span>选择影像并定位</span>
               <input type="file" aria-label="选择影像并定位" accept=".tif,.tiff,.jpg,.jpeg,.png" :disabled="busy" @change="chooseFile" />
             </label>
             <small class="field-hint">GeoTIFF、JPG 或 PNG</small>
           </template>
+          <template v-else-if="imageSource === 'existing'">
+            <p v-if="!completedJobs.length" class="field-hint">暂无成功的估高任务，可圈选地图或上传影像生成。</p>
+            <select v-else aria-label="选择已有估高结果" :value="current?.status === 'succeeded' ? current.id : ''" :disabled="busy" @change="event => act(async () => {
+              const job = completedJobs.find(item => item.id === (event.target as HTMLSelectElement).value)
+              if (job) await selectJob(job)
+            })">
+              <option value="" disabled>选择已有估高结果</option>
+              <option v-for="job in completedJobs" :key="job.id" :value="job.id">{{ formatTaskTime(job.created_at) }}</option>
+            </select>
+          </template>
+        </section>
+
+        <section v-if="workMode === 'heatmap'" class="building-card">
+          <h2>热图显示</h2>
+          <p class="field-hint">颜色表示邻域平均建筑离地高度，缺少有效估高的区域透明。</p>
+          <label class="heat-opacity">不透明度 <input v-model.number="heatOpacity" type="range" min="0" max="1" step="0.05" aria-label="热图不透明度" /><output>{{ Math.round(heatOpacity * 100) }}%</output></label>
+          <p v-if="heatmapData && !heatmapData.building_count" role="status" class="field-hint">没有有效估高，无法生成高度热图。</p>
+          <small v-if="heatmapData?.building_count" class="field-hint">{{ heatmapData.building_count }} 栋有效建筑 · 网格约 {{ Math.round(heatmapData.cell_size_m) }} 米</small>
         </section>
 
         <section class="building-card history-card">
@@ -540,7 +611,7 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
             <button v-if="['prepared', 'failed', 'cancelled'].includes(current.status)" class="soft-button" :disabled="busy" @click="changeJob('retry')">重试识别</button>
             <template v-if="current.artifact_url">
               <div class="result-actions">
-                <button class="soft-button" :disabled="busy" :aria-pressed="whitePreview" @click="toggleWhitePreview">
+                <button v-if="workMode === 'model'" class="soft-button" :disabled="busy" :aria-pressed="whitePreview" @click="toggleWhitePreview">
                   <Box :size="15" />{{ whitePreview ? '平面轮廓' : '白模预览' }}
                 </button>
                 <a class="soft-button" :href="current.artifact_url" download><Download :size="15" />GeoJSON</a>
@@ -559,7 +630,7 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
                   </button>
                 </div>
               </template>
-              <button v-else class="primary-button full" :disabled="busy || drawing" @click="publish">
+              <button v-else class="primary-button full" :disabled="busy || drawing || (workMode === 'heatmap' && !heatmapData?.building_count)" @click="publish">
                 <Layers :size="16" />发布图层并保存资产
               </button>
             </template>
@@ -569,6 +640,7 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
 
       <section class="building-map panel" aria-label="建筑影像与轮廓预览">
         <div ref="host" class="building-canvas" aria-label="卫星影像圈选地图" />
+        <MapLegend v-if="workMode === 'heatmap'" :layers="previewLayers" />
         <div v-if="drawing || notice" class="map-note" role="status">
           <Pentagon v-if="drawing" :size="16" />
           {{ notice || '单击加点 · 至少 3 点 · 双击闭合' }}
@@ -592,6 +664,9 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
 </template>
 
 <style scoped>
+.work-mode { margin-left: auto; }
+.heat-opacity { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.heat-opacity input { flex: 1; min-width: 40px; }
 .building-workspace { position: absolute; inset: 80px 16px 16px; display: flex; flex-direction: column; gap: 12px; color: var(--text); font-size: 14px; }
 .building-heading { display: flex; align-items: center; gap: 18px; padding: 0 4px; flex-shrink: 0; }
 .building-heading h1 { margin: 0; font-size: 20px; font-weight: 650; }
@@ -643,6 +718,8 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
   .building-content { grid-template-columns: 270px minmax(0, 1fr); }
 }
 @media (max-width: 700px) {
+  .building-heading { flex-wrap: wrap; gap: 10px; }
+  .work-mode { width: 100%; }
   .building-workspace { inset: 80px 10px 10px; overflow: auto; }
   .building-content { flex: none; grid-template-columns: minmax(0, 1fr); }
   .building-sidebar { display: contents; }

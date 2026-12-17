@@ -25,6 +25,7 @@ class Layer(Base):
     map_attached: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     map_visible: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     map_opacity: Mapped[float] = mapped_column(Float, default=1, server_default="1")
+    building_display: Mapped[str] = mapped_column(String(16), default='model', server_default='model')
     road_max_level: Mapped[int] = mapped_column(Integer, default=2, server_default="2")
     tiles_height_offset_m: Mapped[float] = mapped_column(Float, default=0, server_default="0")
     tiles_ground_anchor: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))

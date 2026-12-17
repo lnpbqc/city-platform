@@ -3,6 +3,7 @@ import type { TilesPlacement } from '../layers/types'
 
 export interface AssetVersionRef { asset_id: string; version: string }
 export interface SceneLayerState extends TilesPlacement {
+  building_display?: 'model' | 'heatmap'
   layer_id: string
   name?: string
   category?: string

@@ -335,6 +335,65 @@ mock.module('../src/drainage/mapOverlay.ts', { exports: {
 } })
 const { createMapController } = await import('../src/map/mapController.ts')
 
+function heatmapDOM(t) {
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const originalImage = Object.getOwnPropertyDescriptor(globalThis, 'ImageData')
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    createElement: () => ({ getContext: () => ({ putImageData() {} }) }),
+  } })
+  Object.defineProperty(globalThis, 'ImageData', { configurable: true, value: class { constructor(data, width, height) { Object.assign(this, { data, width, height }) } } })
+  t.after(() => {
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument)
+    else delete globalThis.document
+    if (originalImage) Object.defineProperty(globalThis, 'ImageData', originalImage)
+    else delete globalThis.ImageData
+  })
+}
+
+test('height heatmap loads the complete asset endpoint and supports visibility, opacity, location and removal', async t => {
+  heatmapDOM(t)
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, body: JSON.parse(options.body) })
+    return Response.json({ bounds: [113, 23, 113.01, 23.01], width: 2, height: 1, heights: [30, null], building_count: 1, cell_size_m: 20 })
+  })
+  const { controller, layer } = setup()
+  t.after(() => controller.destroy())
+  Object.assign(layer, { id: 'heat', asset_id: 'asset', asset_version: '1.0.0', building_display: 'heatmap', opacity: .6, orderable: true })
+  await controller.load(layer)
+  assert.equal(layer.status, 'ready', layer.error)
+  assert.deepEqual(calls, [{ url: '/api/map/building-height-heatmap', body: { layer_id: 'heat', asset_id: 'asset', version: '1.0.0' } }])
+  const resource = [...viewer.resources][0]
+  assert.equal(resource.entities.values.length, 1)
+  assert.deepEqual(resource.entities.values[0].rectangle.coordinates, [113, 23, 113.01, 23.01])
+  layer.visible = false; layer.opacity = .25
+  controller.appearance(layer)
+  assert.equal(resource.show, false)
+  assert.equal(resource.entities.values[0].rectangle.material.color.getValue().alpha, .25)
+  layer.visible = true
+  controller.appearance(layer)
+  assert.equal(resource.show, true)
+  await controller.locate(layer)
+  assert.ok(viewer.lastFlight)
+  assert.equal(calls.length, 1)
+  controller.remove(layer)
+  assert.equal(viewer.resources.size, 0)
+})
+
+test('height heatmap ignores results after its layer is removed', async t => {
+  const pending = deferred()
+  t.mock.method(globalThis, 'fetch', () => pending.promise)
+  const { controller, layer } = setup()
+  t.after(() => controller.destroy())
+  Object.assign(layer, { id: 'heat', asset_id: 'asset', asset_version: '1.0.0', building_display: 'heatmap' })
+  const loading = controller.load(layer)
+  controller.remove(layer)
+  pending.resolve(Response.json({ bounds: [113, 23, 114, 24], width: 1, height: 1, heights: [30], building_count: 1 }))
+  await loading
+  assert.equal(viewer.resources.size, 0)
+  assert.equal(layer.attached, false)
+})
+
 test('drainage overlay uses controller visibility and is released with its map', async () => {
   const { controller } = setup()
   controller.setActive(false)

@@ -111,7 +111,7 @@ def catalog_rows(session: Session, campus: Campus):
     for layer in session.scalars(select(Layer)):
         model = (session.get(AssetVersion, (layer.asset_id, layer.asset_version))
                  if layer.type == "3dtiles" and layer.asset_id and layer.asset_version else None)
-        result.append({"id": layer.id, "name": layer.name,
+        result.append({"id": layer.id, "name": layer.name, "building_display": layer.building_display,
                        "origin": 'simulation' if layer.group_id or is_building_layer(layer) else 'ordinary',
                        "task_id": session.get(ThematicGroup, layer.group_id).task_id if layer.group_id else None,
                        "category": layer.category, "group_id": layer.group_id, "class_id": layer.class_id,

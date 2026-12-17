@@ -111,7 +111,7 @@ function changeOpacity(event: Event) {
         }}</span
       >
       <span class="object-count">{{ objectCountLabel(layer) }}</span>
-      <button v-if="isEstimatedBuildingLayer(layer) && layer.attached" type="button"
+      <button v-if="isEstimatedBuildingLayer(layer) && layer.building_display !== 'heatmap' && layer.attached" type="button"
         :disabled="layer.status === 'loading' || !layer.visible" @click="emit('previewBuilding')">
         <Box :size="13" />{{ layer.flatBuildingPreview ? '白模预览' : '平面轮廓' }}
       </button>

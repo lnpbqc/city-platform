@@ -3,7 +3,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
@@ -14,6 +14,35 @@ EMPTY_RESULT = {"type": "FeatureCollection", "features": []}
 
 
 class JobApiTests(TestCase):
+    def test_cancel_signal_reaches_predictor_and_allows_deletion(self):
+        started, release, stopped = Event(), Event(), Event()
+        def infer(_, *, cancelled):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError('test did not release predictor')
+            if cancelled():
+                stopped.set()
+                raise InterruptedError('已取消')
+            return EMPTY_RESULT
+        with TestClient(create_app(self.storage, lambda: infer)) as client:
+            identity = self.submit(client).json()['id']
+            route = f'/v1/jobs/{identity}'
+            try:
+                self.assertTrue(started.wait(1))
+                self.assertEqual(client.delete(route).json()['status'], 'cancelled')
+                self.assertEqual(client.delete(route + '?purge=true').status_code, 409)
+                release.set()
+                self.assertTrue(stopped.wait(1))
+                deadline = monotonic() + 2
+                while client.delete(route + '?purge=true').status_code == 409 and monotonic() < deadline:
+                    sleep(.01)
+                self.assertEqual(client.get(route).status_code, 404)
+                self.assertFalse((Path(self.storage) / identity).exists())
+                next_job = self.submit(client, key='next-job').json()['id']
+                self.wait_for(client, next_job, 'succeeded')
+            finally:
+                release.set()
+
     def setUp(self):
         token = patch.dict("os.environ", {"BUILDING_TOKEN": ""})
         token.start()
@@ -30,6 +59,19 @@ class JobApiTests(TestCase):
             configured_inference()
         root = Path(__file__).resolve().parents[1]
         load.assert_called_once_with(root / "models/test", "cpu")
+
+    def test_configured_inference_passes_cancellation_to_both_predictors(self):
+        outline, height = Mock(), Mock()
+        cancelled = lambda: True
+        with patch('building_service.api.load_models', return_value=(outline, height, 'cpu')), \
+                patch('building_service.api.infer_geotiff') as pipeline:
+            configured_inference()('input.tif', cancelled=cancelled)
+        arguments = pipeline.call_args.kwargs
+        self.assertIs(arguments['cancelled'], cancelled)
+        arguments['outline']('pixels')
+        arguments['height']('pixels')
+        outline.assert_called_once_with('pixels', cancelled=cancelled)
+        height.assert_called_once_with('pixels', cancelled=cancelled)
 
     def submit(self, client, payload=b"test raster", key="trial"):
         return client.post(
@@ -50,7 +92,7 @@ class JobApiTests(TestCase):
 
     def test_configured_token_protects_jobs_but_not_health(self):
         with patch.dict("os.environ", {"BUILDING_TOKEN": "test-token"}), \
-                TestClient(create_app(self.storage, lambda: lambda _: EMPTY_RESULT)) as client:
+                TestClient(create_app(self.storage, lambda: lambda _, **kwargs: EMPTY_RESULT)) as client:
             self.assertTrue(client.get("/health").json()["ready"])
             self.assertEqual(self.submit(client).status_code, 401)
             client.headers["Authorization"] = "Bearer test-token"
@@ -66,7 +108,7 @@ class JobApiTests(TestCase):
 
     def test_identical_submission_returns_one_persistent_result(self):
         def model():
-            return lambda path: EMPTY_RESULT
+            return lambda path, **kwargs: EMPTY_RESULT
 
         with TestClient(create_app(self.storage, model)) as client:
             response = self.submit(client)
@@ -83,7 +125,7 @@ class JobApiTests(TestCase):
     def test_cancelled_inference_cannot_publish_a_late_result(self):
         started, release = Event(), Event()
 
-        def inference(_):
+        def inference(_, **kwargs):
             started.set()
             if not release.wait(5):
                 raise RuntimeError("test did not release predictor")
@@ -103,7 +145,7 @@ class JobApiTests(TestCase):
             self.assertEqual(client.get(route + "/artifacts").status_code, 409)
 
     def test_failed_inference_can_be_retried_as_a_new_job(self):
-        def inference(path):
+        def inference(path, **kwargs):
             if path.read_bytes() == b"bad raster":
                 raise ValueError("无法读取影像")
             return EMPTY_RESULT
@@ -118,7 +160,7 @@ class JobApiTests(TestCase):
 
     def test_footprints_are_part_of_the_job_identity(self):
         vector = {"type": "FeatureCollection", "features": []}
-        def infer(path, *, footprints):
+        def infer(path, *, footprints, cancelled):
             self.assertEqual(footprints, vector)
             return EMPTY_RESULT
         with TestClient(create_app(self.storage, lambda: infer)) as client:
@@ -136,7 +178,7 @@ class JobApiTests(TestCase):
             self.wait_for(client, response.json()["id"], "failed")
 
     def test_purge_removes_terminal_task_files_and_is_idempotent(self):
-        with TestClient(create_app(self.storage, lambda: lambda _: EMPTY_RESULT)) as client:
+        with TestClient(create_app(self.storage, lambda: lambda _, **kwargs: EMPTY_RESULT)) as client:
             identity = self.submit(client).json()["id"]
             route = f"/v1/jobs/{identity}"
             self.wait_for(client, identity, "succeeded")
@@ -148,7 +190,7 @@ class JobApiTests(TestCase):
 
     def test_purge_waits_until_cancelled_predictor_releases_image(self):
         started, release = Event(), Event()
-        def infer(_):
+        def infer(_, **kwargs):
             started.set()
             release.wait(5)
             return EMPTY_RESULT

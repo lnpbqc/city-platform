@@ -57,7 +57,7 @@ def footprint_pixels(polygon, size):
     return window, mask
 
 
-def estimate_supplied(document, rgb, valid, transform, crs, height):
+def estimate_supplied(document, rgb, valid, transform, crs, height, cancelled=lambda: False):
     if not isinstance(document, dict) or document.get("type") != "FeatureCollection":
         raise ValueError("轮廓须为 WGS84 GeoJSON FeatureCollection")
     inverse = ~transform
@@ -65,6 +65,8 @@ def estimate_supplied(document, rgb, valid, transform, crs, height):
     estimates = None
     features = []
     for item in document.get("features", []):
+        if cancelled():
+            raise InterruptedError("建筑估高已取消")
         geometry = item.get("geometry") or {}
         if geometry.get("type") not in ("Polygon", "MultiPolygon"):
             continue
@@ -81,6 +83,8 @@ def estimate_supplied(document, rgb, valid, transform, crs, height):
             continue
         if estimates is None:
             estimates = height(rgb)
+            if cancelled():
+                raise InterruptedError("建筑估高已取消")
             if estimates.shape != valid.shape:
                 raise ValueError("估高栅格与输入影像尺寸不一致")
         values = estimates[window][mask]
@@ -96,10 +100,14 @@ def estimate_supplied(document, rgb, valid, transform, crs, height):
     return {"type": "FeatureCollection", "features": features}
 
 
-def infer_geotiff(path, outline, height, *, footprints=None):
+def infer_geotiff(path, outline, height, *, footprints=None, cancelled=lambda: False):
+    if cancelled():
+        raise InterruptedError("建筑推理已取消")
     rgb, valid, transform, crs = read_geotiff(path)
+    if cancelled():
+        raise InterruptedError("建筑推理已取消")
     if footprints is not None:
-        return estimate_supplied(footprints, rgb, valid, transform, crs, height)
+        return estimate_supplied(footprints, rgb, valid, transform, crs, height, cancelled)
     rows, columns = valid.shape
     valid_region = box(0, 0, columns, rows)
     if not valid.all():
@@ -109,6 +117,8 @@ def infer_geotiff(path, outline, height, *, footprints=None):
 
     footprints = []
     for polygon in outline(rgb):
+        if cancelled():
+            raise InterruptedError("建筑识别已取消")
         clipped = polygon.intersection(valid_region)
         if clipped.geom_type == "GeometryCollection":
             clipped = unary_union([part for part in clipped.geoms if part.area > 0])
@@ -118,12 +128,16 @@ def infer_geotiff(path, outline, height, *, footprints=None):
     if not footprints:
         return document
 
+    if cancelled():
+        raise InterruptedError("建筑估高已取消")
     estimates = height(rgb)
     if estimates.shape != valid.shape:
         raise ValueError("估高栅格与输入影像尺寸不一致")
     usable = valid & np.isfinite(estimates)
     matrix = [transform.a, transform.b, transform.d, transform.e, transform.c, transform.f]
     for footprint in footprints:
+        if cancelled():
+            raise InterruptedError("建筑估高已取消")
         sample = footprint_pixels(footprint, valid.shape)
         if sample is None:
             continue

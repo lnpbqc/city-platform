@@ -1,7 +1,7 @@
 import base64
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, Header, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -140,5 +140,11 @@ def artifact(identity: str, session: SessionDep):
 
 
 @router.post('/{identity}/publish')
-def publish(identity: str, session: SessionDep):
-    return jobs.publish(session, jobs.get_job(session, identity))
+def publish(identity: str, session: SessionDep, display: Literal['model', 'heatmap'] = 'model'):
+    return jobs.publish(session, jobs.get_job(session, identity), display)
+
+
+@router.get('/{identity}/heatmap')
+def heatmap(identity: str, session: SessionDep):
+    from app.services.building_heatmap import job_grid
+    return job_grid(session, jobs.get_job(session, identity))

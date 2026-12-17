@@ -106,7 +106,7 @@ building_service/models/
 └── RS3DAda_vitl_DPT_height.pth
 ```
 
-模型服务器不可达时，可将已校验的两份文件复制到上述位置，再运行模型准备命令。自定义了 `BUILDING_MODEL_DIR` 时复制到配置的目录。
+准备命令下载失败时，按[建筑模型手动下载](部署运维参考.md#建筑模型手动下载)获取两份权重并校验。
 
 Windows 日常运行开发服务，无需提前构建。
 
@@ -279,7 +279,7 @@ uv sync --project building_service --locked --no-dev --extra cpu
 uv run --no-sync --project building_service python -m building_service.prepare_models
 ```
 
-建筑服务自动复用校验通过的权重。OEM 权重需要更新时，在 `oem_service/` 执行 `uv run --no-sync python scripts/download_models.py --model all`。
+建筑服务自动复用校验通过的权重。下载失败时，按[建筑模型手动下载](部署运维参考.md#建筑模型手动下载)处理。OEM 权重需要更新时，在 `oem_service/` 执行 `uv run --no-sync python scripts/download_models.py --model all`。
 
 ### 4.4 迁移、启动、检查
 

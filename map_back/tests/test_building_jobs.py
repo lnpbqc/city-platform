@@ -4,7 +4,21 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import httpx
+import pytest
 from PIL import Image
+
+
+def test_busy_remote_deletion_reports_inference_not_cleanup(monkeypatch):
+    from app.errors import ApiProblem
+    from app.services import building_jobs
+    response = httpx.Response(409, json={'detail': '推理还在运行，请停止后再删除'},
+                              request=httpx.Request('DELETE', 'http://test/v1/jobs/job'))
+    monkeypatch.setattr(building_jobs.httpx, 'request', lambda *args, **kwargs: response)
+    with pytest.raises(ApiProblem) as raised:
+        building_jobs.remote_request('DELETE', '/v1/jobs/job', params={'purge': 'true'})
+    assert raised.value.code == 'BUILDING_JOB_BUSY'
+    assert '推理尚未退出' in raised.value.message
+    assert '清理中' not in raised.value.message
 
 
 def test_capture_and_registered_upload_use_the_building_job_service(client, monkeypatch):

@@ -81,7 +81,7 @@ def remote_request(method, path, **kwargs):
             raise ApiProblem(503, 'BUILDING_SERVICE_AUTH_FAILED', '建筑推理服务鉴权失败，请核对两端令牌')
         purging = kwargs.get('params', {}).get('purge') == 'true'
         if purging and response.status_code == 409:
-            raise ApiProblem(409, 'BUILDING_JOB_BUSY', '推理还在清理中，请稍后重试删除')
+            raise ApiProblem(409, 'BUILDING_JOB_BUSY', '建筑推理尚未退出，暂不能删除文件；请稍后重试，若持续不结束请重启建筑推理服务')
         if (not purging and response.status_code == 404 and method in ('GET', 'DELETE') and not path.endswith('/artifacts')
                 and response.json() == {'detail': '任务不存在'}):
             return {'status': 'failed', 'error': '推理服务中没有该任务，请重试识别'}
@@ -288,19 +288,34 @@ def artifact(session, job):
     return path
 
 
-def publish(session, job):
+def publish(session, job, display='model'):
     with job_operation(job.id, _using_job, (_deleting,)):
-        return publish_result(session, job)
+        if display == 'heatmap':
+            from app.services.building_heatmap import job_grid
+            if not job_grid(session, job)['building_count']:
+                raise ApiProblem(422, 'BUILDING_HEIGHT_EMPTY', '没有有效估高，无法发布高度热图')
+        return publish_result(session, job, display)
 
 
-def publish_result(session, job):
+def publish_result(session, job, display='model'):
     path = artifact(session, job)
     lock_catalog(session)
-    existing = session.scalar(select(Layer).where(Layer.asset_id == job.id))
+    existing = session.scalar(select(Layer).where(Layer.asset_id == job.id, Layer.building_display == display))
     if existing is not None:
         return LayerOutput.model_validate(existing)
+    sibling = session.scalar(select(Layer).where(Layer.asset_id == job.id))
+    if sibling is not None:
+        from app.cruds.layers import next_layer_order
+        result = Layer(id=str(uuid4()), name=('高度热图 ' if display == 'heatmap' else '建筑轮廓 ') + task_time(job).astimezone(SHANGHAI).strftime('%Y-%m-%d %H:%M'),
+                       type=sibling.type, url=sibling.url, category=sibling.category, source=sibling.source,
+                       asset_id=sibling.asset_id, asset_version=sibling.asset_version, map_attached=True,
+                       building_display=display, map_opacity=.6 if display == 'heatmap' else 1,
+                       orderable=display == 'heatmap', map_order=next_layer_order(session))
+        session.add(result)
+        session.commit()
+        return LayerOutput.model_validate(result)
     source = '已有轮廓' if (directory(job) / 'footprints.geojson').is_file() else 'Pix2Poly WHU'
-    body = LayerInput(name='建筑轮廓 ' + task_time(job).astimezone(SHANGHAI).strftime('%Y-%m-%d %H:%M'),
+    body = LayerInput(name=('高度热图 ' if display == 'heatmap' else '建筑轮廓 ') + task_time(job).astimezone(SHANGHAI).strftime('%Y-%m-%d %H:%M'),
                       type='geojson', url=f'/data-files/{job.id}/data.geojson',
                       category=BUILDING_LAYER_CATEGORY, source=f'{source} · RS3DAda')
     temporary = STORAGE_DIR / 'tmp'
@@ -319,5 +334,5 @@ def publish_result(session, job):
         session.info['upload'] = True
         result = layers._publish_asset(session, body, job.id, content, FILES_DIR / job.id,
                                       path.name, 'geojson', 'WGS84；候选建筑估高单位为米', None, lambda: None,
-                                      map_attached=True)
+                                      map_attached=True, building_display=display)
         return LayerOutput.model_validate(result)

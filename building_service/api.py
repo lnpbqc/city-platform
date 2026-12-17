@@ -10,7 +10,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from threading import RLock
+from threading import Event, RLock
 from typing import Optional
 from uuid import uuid4
 
@@ -34,7 +34,10 @@ def configured_inference():
     if device not in ("auto", "cpu", "cuda"):
         raise ValueError("BUILDING_DEVICE 应设为 auto、cpu 或 cuda")
     outlines, heights, selected_device = load_models(directory, device)
-    inference = partial(infer_geotiff, outline=outlines, height=heights)
+    def inference(path, *, footprints=None, cancelled=lambda: False):
+        return infer_geotiff(path, outline=partial(outlines, cancelled=cancelled),
+                             height=partial(heights, cancelled=cancelled),
+                             footprints=footprints, cancelled=cancelled)
     inference.device = selected_device
     return inference
 
@@ -53,6 +56,7 @@ class Jobs:
         self.root.mkdir(parents=True, exist_ok=True)
         self.records = {}
         self.processing = None
+        self.stopping = Event()
         for path in root.glob("*/job.json"):
             record = json.loads(path.read_text(encoding="utf-8"))
             identity = record["id"]
@@ -131,6 +135,7 @@ class Jobs:
 
     def run(self, identity):
         directory = self.root / identity
+        cancelled = lambda: self.stopping.is_set() or self.get(identity)["status"] == "cancelled"
         try:
             with self.lock:
                 if identity not in self.records or self.records[identity]["status"] != "queued":
@@ -142,13 +147,17 @@ class Jobs:
                 footprints = json.loads(source.read_bytes())
                 if not isinstance(footprints, dict):
                     raise ValueError("轮廓须为 WGS84 GeoJSON FeatureCollection")
-                result = self.infer(directory / "input.tif", footprints=footprints)
+                result = self.infer(directory / "input.tif", footprints=footprints, cancelled=cancelled)
             else:
-                result = self.infer(directory / "input.tif")
+                result = self.infer(directory / "input.tif", cancelled=cancelled)
             with self.lock:
                 if self.records[identity]["status"] == "running":
                     write_json(directory / "buildings.geojson", result)
                     self.update(identity, status="succeeded")
+        except InterruptedError:
+            with self.lock:
+                if identity in self.records and self.records[identity]["status"] == "running":
+                    self.update(identity, status="failed", error="服务停止，推理已中断，请重试")
         except Exception as failure:
             logger.exception("Building job %s failed", identity)
             with self.lock:
@@ -180,6 +189,7 @@ def create_app(storage=None, load_inference=configured_inference, token=None):
         try:
             yield
         finally:
+            app.state.jobs.stopping.set()
             app.state.jobs.worker.shutdown()
 
     app = FastAPI(title="建筑轮廓与高度推理服务", lifespan=lifespan)

@@ -6,8 +6,15 @@ from app.schemas.map_queries import NearbyInput
 from app.schemas.map_queries import RoadGroupsInput
 from app.schemas.map_queries import RoadPickInput
 from app.schemas.map_queries import ViewportInput
+from app.schemas.map_queries import LayerReference
 
 router = APIRouter(prefix='/api/map', tags=['map'])
+
+
+@router.post('/building-height-heatmap')
+def building_height_heatmap(body: LayerReference, session: SessionDep):
+    from app.services.building_heatmap import layer_grid
+    return layer_grid(session, body)
 
 
 @router.post('/road-groups')

@@ -14,6 +14,7 @@ class LegendItem(BaseModel):
 
 
 class LayerCatalogOutput(BaseModel):
+    building_display: Literal['model', 'heatmap'] = 'model'
     origin: str = 'ordinary'
     task_id: str | None = None
     display_summary: dict[str, int] | None = None
@@ -69,6 +70,7 @@ class LayerInput(BaseModel):
 
 
 class LayerOutput(LayerInput):
+    building_display: Literal['model', 'heatmap'] = 'model'
     display_summary: dict[str, int] | None = None
     model_config = ConfigDict(from_attributes=True)
     id: str

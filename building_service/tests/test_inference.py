@@ -13,6 +13,27 @@ from building_service.inference import infer_geotiff
 
 
 class BuildingInferenceTests(TestCase):
+    def test_height_cancellation_stops_before_the_next_tile(self):
+        from building_service.predictors import predict_heights
+        calls = []
+        def predict(chip):
+            calls.append(chip.shape)
+            return np.zeros(chip.shape[:2], dtype=np.float32)
+        with self.assertRaises(InterruptedError):
+            predict_heights(np.zeros((1036, 1036, 3), dtype=np.uint8), predict, cancelled=lambda: bool(calls))
+        self.assertEqual(len(calls), 1)
+
+    def test_outline_cancellation_stops_before_the_next_batch(self):
+        from building_service.predictors import predict_outlines
+        calls = []
+        def vectorize(images):
+            calls.append(len(images))
+            return [[] for _ in images]
+        with self.assertRaises(InterruptedError):
+            predict_outlines(np.zeros((600, 600, 3), dtype=np.uint8), vectorize, 224, -1,
+                             cancelled=lambda: bool(calls))
+        self.assertEqual(calls, [6])
+
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)

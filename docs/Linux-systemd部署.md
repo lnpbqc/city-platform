@@ -136,7 +136,7 @@ building_service/models/
 └── RS3DAda_vitl_DPT_height.pth
 ```
 
-模型服务器不可达时，可将已校验的两份文件复制到上述位置，再运行模型准备命令。自定义了 `BUILDING_MODEL_DIR` 时复制到配置的目录。
+准备命令下载失败时，按[建筑模型手动下载](部署运维参考.md#建筑模型手动下载)获取两份权重并校验。
 
 构建前端：
 
@@ -148,7 +148,7 @@ pnpm build
 
 ### 2.4 生成部署配置、迁移数据库
 
-输入已解析到服务器的域名，例如 `maps.example.com`。公网 TCP 80、443 须到达服务器，并在云安全组／防火墙放行；保留 SSH 入口。本路线使用本项目独占的 Caddy，已有其他网站时先拆分实例。
+输入已解析到服务器的域名，例如 `maps.example.com`。DNS、TCP 80／443 放行及已部署站点更换域名的命令见 [Caddy 开启公网 HTTPS](部署运维参考.md#caddy-开启公网-https)。本路线使用本项目独占的 Caddy，已有其他网站时先拆分实例。
 
 ```bash
 read -r -p '网站域名（不含 https://）：' CITY_DOMAIN
@@ -292,7 +292,7 @@ uv sync --project building_service --locked --no-dev --extra cpu
 uv run --no-sync --project building_service python -m building_service.prepare_models
 ```
 
-建筑服务自动复用校验通过的权重。OEM 权重需要更新时，在 `oem_service/` 执行 `uv run --no-sync python scripts/download_models.py --model all`。
+建筑服务自动复用校验通过的权重。下载失败时，按[建筑模型手动下载](部署运维参考.md#建筑模型手动下载)处理。OEM 权重需要更新时，在 `oem_service/` 执行 `uv run --no-sync python scripts/download_models.py --model all`。
 
 ### 4.4 迁移、启动、检查
 

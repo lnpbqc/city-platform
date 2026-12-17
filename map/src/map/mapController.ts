@@ -69,6 +69,8 @@ import { layoutPois, type PoiPlacement } from './poiLayout.ts'
 import { calibrationFrame, calibrationMatrix } from './tilesCalibration.ts'
 import type { TilesCalibrationOffsets } from './tilesCalibrationTypes.ts'
 import type { DrainageOverlay } from '../drainage/mapOverlay.ts'
+import { heatmapCanvas, type HeightHeatmap } from './heightHeatmap.ts'
+import { request } from '../api/api.ts'
 
 type Resource = GeoJsonDataSource | Cesium3DTileset
 type ModelPick = {
@@ -213,7 +215,7 @@ export function createMapController(
   const tileCache = tilesCacheSettings(import.meta.env ?? {})
   let tileGeneration = 0
 
-  const sourceKey = (layer: MapLayer) => JSON.stringify([layer.id, layer.type, layer.url, layer.asset_id, layer.asset_version, layer.tiles_revision ?? 0, layer.campus])
+  const sourceKey = (layer: MapLayer) => JSON.stringify([layer.id, layer.type, layer.url, layer.asset_id, layer.asset_version, layer.tiles_revision ?? 0, layer.campus, layer.building_display])
   function rebalanceTiles() {
     const models = [...entries.values()].map(entry => entry.resource).filter(resource => resource instanceof Cesium3DTileset)
     const budget = tilesCacheBudget(tileCache, models.length)
@@ -1540,6 +1542,8 @@ export function createMapController(
     else {
       const color = Color.fromCssColorString(layer.color)
       for (const entity of resource.entities.values) {
+        if (entity.rectangle?.material instanceof ImageMaterialProperty && layer.building_display === 'heatmap')
+          entity.rectangle.material.color = new ConstantProperty(Color.WHITE.withAlpha(layer.opacity))
         if (entity.label) {
           entity.label.fillColor = new ConstantProperty(Color.fromCssColorString('#304459').withAlpha(layer.opacity))
           entity.label.outlineColor = new ConstantProperty(Color.WHITE.withAlpha(layer.opacity))
@@ -1597,6 +1601,7 @@ export function createMapController(
       const resource = entries.get(layer)?.resource
       if (!layer.orderable || !(resource instanceof GeoJsonDataSource)) continue
       for (const entity of resource.entities.values) {
+        if (entity.rectangle && layer.building_display === 'heatmap') entity.rectangle.zIndex = new ConstantProperty(-(layer.order ?? 0))
         if (entity.polyline) entity.polyline.zIndex = new ConstantProperty(-(layer.order ?? 0))
         if (entity.polygon && !entity.polygon.height && !entity.polygon.extrudedHeight
           && !entity.polygon.perPositionHeight?.getValue(viewer.clock.currentTime))
@@ -2076,6 +2081,31 @@ export function createMapController(
         return
       }
       let url = layer.url
+      if (layer.building_display === 'heatmap') {
+        layer.loadPhase = '正在计算高度热图'
+        const grid = layer.heightHeatmap ?? await request<HeightHeatmap>('/api/map/building-height-heatmap', {
+          method: 'POST', signal: entry.abort.signal, headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ layer_id: layer.id, asset_id: layer.asset_id, version: layer.asset_version }),
+        })
+        if (!current()) return
+        if (!grid.building_count || !grid.bounds) throw new Error('没有有效估高，无法显示高度热图')
+        const surface = new GeoJsonDataSource(layer.name)
+        surface.entities.add({ rectangle: {
+          coordinates: Rectangle.fromDegrees(...grid.bounds),
+          material: new ImageMaterialProperty({ image: heatmapCanvas(grid), transparent: true, color: Color.WHITE.withAlpha(layer.opacity) }),
+          classificationType: ClassificationType.TERRAIN,
+        } })
+        pending = surface
+        await viewer.dataSources.add(surface)
+        if (!current()) { disposeResource(surface); return }
+        entry.resource = surface
+        const [west, south, east, north] = grid.bounds
+        entry.bounds = { west, south, east, north }
+        layer.status = 'ready'; layer.progress = 100; layer.loadPhase = '高度热图已加载'
+        appearance(layer)
+        syncOrder([...entries.keys()])
+        return
+      }
       if (layer.asset_id && layer.asset_version) {
         const version = await getAssetVersion(layer.asset_id, layer.asset_version, entry.abort.signal)
         if (!current()) return
@@ -2220,7 +2250,7 @@ export function createMapController(
     if (!resource || !alive) return
     stopAutoFrame()
     try {
-      if (entry.viewport && entry.bounds) {
+      if ((entry.viewport || layer.building_display === 'heatmap') && entry.bounds) {
         const bounds = entry.bounds
         const longitude = (bounds.west + bounds.east) / 2, latitude = (bounds.south + bounds.north) / 2
         const radius = Math.max(100, 111320 * Math.hypot((bounds.east - bounds.west) * Math.cos(latitude * Math.PI / 180), bounds.north - bounds.south) / 2)
