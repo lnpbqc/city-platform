@@ -126,7 +126,7 @@ def height_starts(length, side):
     return [round(last * i / steps) for i in range(steps + 1)]
 
 
-def predict_heights(image, predict, *, cancelled=lambda: False):
+def predict_heights(image, predict, *, cancelled=lambda: False, progress=None):
     rows, columns = image.shape[:2]
     side = min(1022, ((max(rows, columns) + 13) // 14) * 14)
     canvas = np.pad(image, ((0, max(side - rows, 0)), (0, max(side - columns, 0)), (0, 0)), mode="edge")
@@ -134,8 +134,14 @@ def predict_heights(image, predict, *, cancelled=lambda: False):
     std = np.array((58.395, 57.12, 57.375), dtype=np.float32)
     estimate = np.zeros(canvas.shape[:2], dtype=np.float32)
     coverage = np.zeros_like(estimate)
-    for y in height_starts(canvas.shape[0], side):
-        for x in height_starts(canvas.shape[1], side):
+    y_starts = height_starts(canvas.shape[0], side)
+    x_starts = height_starts(canvas.shape[1], side)
+    total = len(y_starts) * len(x_starts)
+    completed = 0
+    if progress is not None:
+        progress(completed, total)
+    for y in y_starts:
+        for x in x_starts:
             if cancelled():
                 raise InterruptedError("建筑估高已取消")
             window = np.s_[y:y + side, x:x + side]
@@ -143,5 +149,8 @@ def predict_heights(image, predict, *, cancelled=lambda: False):
             if cancelled():
                 raise InterruptedError("建筑估高已取消")
             coverage[window] += 1
+            completed += 1
+            if progress is not None:
+                progress(completed, total)
     estimate /= coverage
     return estimate[:rows, :columns]

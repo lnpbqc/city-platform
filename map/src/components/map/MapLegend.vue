@@ -2,6 +2,7 @@
 import { computed, ref, useId } from 'vue'
 import { ChevronDown } from '@lucide/vue'
 import type { MapLayer } from '../../layers/types'
+import { heightScalePosition } from '../../map/heightHeatmap'
 const props = defineProps<{ layers: MapLayer[] }>()
 const showLegend = ref(true)
 const entriesId = useId()
@@ -30,7 +31,7 @@ const legend = computed(() => props.layers.flatMap(layer => {
         <strong>{{ layer.name }} <small v-if="layer.unit">{{ layer.unit }}</small></strong>
         <template v-if="layer.heatmap">
           <small>邻域平均建筑高度</small>
-          <div class="height-gradient" :style="{ background: `linear-gradient(to right, ${layer.bins.map(item => `${item.color} ${Number(item.value) / 2}%`).join(', ')})` }"></div>
+          <div class="height-gradient" :style="{ background: `linear-gradient(to right, ${layer.bins.map(item => `${item.color} ${heightScalePosition(Number(item.value)) * 100}%`).join(', ')})` }"></div>
         </template>
         <span v-for="(item, index) in layer.bins" :key="index"><i :style="{ background: item.color }" aria-hidden="true"></i>{{ item.label }}</span>
         <small v-if="layer.missing" class="legend-missing">缺测不绘制</small>

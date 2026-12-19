@@ -9,6 +9,7 @@ import { createMapController, type MapController } from '../map/mapController'
 import { readMapView } from '../map/mapNavigation'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import OemImageRegistration from '../oem/OemImageRegistration.vue'
+import OemPreparationProgress from '../oem/OemPreparationProgress.vue'
 import { captureAvailableTiles, capturePlan, type ImagerySource } from '../oem/imageryCapture'
 import type { ImagePlacement, OemBatch, PlacementPreview } from '../oem/types'
 import type { HeightHeatmap } from '../map/heightHeatmap'
@@ -25,12 +26,19 @@ interface Job {
   created_at: string
   bounds: [number, number, number, number]
   artifact_url: string | null
+  progress?: { stage: 'outline' | 'height'; done: number; total: number } | null
 }
 const maxSelectionPixels = 4096
 const base = '/api/buildings/jobs'
 const labels: Record<Status, string> = { prepared: '待提交', queued: '等待推理', running: '识别中', succeeded: '识别完成', failed: '失败', cancelled: '已取消' }
 const host = ref<HTMLElement>()
 const jobs = ref<Job[]>([]), current = ref<Job | null>(null)
+const inferenceProgress = computed(() => current.value?.status === 'running' ? current.value.progress : null)
+const jobStage = computed(() => {
+  const progress = inferenceProgress.value
+  if (!progress) return current.value ? labels[current.value.status] : ''
+  return progress.stage === 'outline' ? '轮廓识别' : '建筑估高'
+})
 const imageSource = ref<'map' | 'upload' | 'existing'>('map')
 const workMode = ref<'model' | 'heatmap'>('model')
 const heatmapData = shallowRef<HeightHeatmap | null>(null)
@@ -40,6 +48,7 @@ const completedJobs = computed(() => jobs.value.filter(job => job.status === 'su
 const draft = ref<Pick<OemBatch, 'id' | 'image_info' | 'image_url'> | null>(null)
 const vertexCount = ref(0)
 const plan = shallowRef<ReturnType<typeof capturePlan> | null>(null)
+const captureProgress = ref<{ stage: string; done: number | null; total: number | null } | null>(null)
 const captureLimit = computed(() => {
   const area = plan.value
   if (!area) return ''
@@ -324,15 +333,22 @@ async function submitCapture() {
     if (!plan.value || captureLimit.value || !source || !ready.value) return
     captureAbort = new AbortController()
     const signal = captureAbort.signal
+    captureProgress.value = { stage: '获取卫星瓦片', done: 0, total: plan.value.tiles.length }
+    let job: Job
     try {
       const { form } = await captureAvailableTiles(source, plan.value, signal, (done, total) => {
-        notice.value = `正在获取卫星瓦片 ${done} / ${total}`
+        captureProgress.value = { stage: '获取卫星瓦片', done, total }
       })
-      notice.value = '正在准备影像'
+      signal.throwIfAborted()
+      captureProgress.value = { stage: '上传影像并裁剪', done: null, total: null }
       attachFootprints(form)
-      const job = await request<Job>(`${base}/capture`, { method: 'POST', body: form, signal, headers: { 'Idempotency-Key': captureKey } })
-      await selectJob(job)
-    } finally { notice.value = '' }
+      job = await request<Job>(`${base}/capture`, { method: 'POST', body: form, signal, headers: { 'Idempotency-Key': captureKey } })
+      signal.throwIfAborted()
+    } finally {
+      captureProgress.value = null
+      captureAbort = undefined
+    }
+    await selectJob(job)
   })
 }
 
@@ -581,6 +597,10 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
           <label class="heat-opacity">不透明度 <input v-model.number="heatOpacity" type="range" min="0" max="1" step="0.05" aria-label="热图不透明度" /><output>{{ Math.round(heatOpacity * 100) }}%</output></label>
           <p v-if="heatmapData && !heatmapData.building_count" role="status" class="field-hint">没有有效估高，无法生成高度热图。</p>
           <small v-if="heatmapData?.building_count" class="field-hint">{{ heatmapData.building_count }} 栋有效建筑 · 网格约 {{ Math.round(heatmapData.cell_size_m) }} 米</small>
+          <small v-if="heatmapData?.height_stats" class="field-hint">
+            估高最小 {{ heatmapData.height_stats.min_m.toFixed(1) }} 米 · 中位数 {{ heatmapData.height_stats.median_m.toFixed(1) }} 米 · 最大 {{ heatmapData.height_stats.max_m.toFixed(1) }} 米<br />
+            超过 200 米：{{ heatmapData.height_stats.above_200_count }} 栋
+          </small>
         </section>
 
         <section class="building-card history-card">
@@ -600,11 +620,17 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
           </select>
           <template v-if="current">
             <div class="job-summary">
-              <p class="job-status" role="status" :data-status="current.status">{{ labels[current.status] }}</p>
+              <p class="job-status" role="status" :data-status="current.status">{{ jobStage }}</p>
               <span v-if="previewCount !== null" class="field-hint">{{ previewCount }} 个轮廓</span>
               <button v-if="canDelete" class="task-delete" type="button" :disabled="busy || drawing" @click="askDelete">
                 <Trash2 :size="15" />删除任务
               </button>
+            </div>
+            <div v-if="current.status === 'queued' || current.status === 'running'" class="job-progress">
+              <progress :value="inferenceProgress?.done" :max="inferenceProgress?.total ?? 1" :aria-label="jobStage" />
+              <span v-if="inferenceProgress" class="field-hint">
+                {{ Math.round(inferenceProgress.done / inferenceProgress.total * 1000) / 10 }}% · {{ inferenceProgress.done }}/{{ inferenceProgress.total }} 个分片
+              </span>
             </div>
             <p v-if="current.error" class="field-hint">{{ current.error }}</p>
             <button v-if="['queued', 'running'].includes(current.status)" class="soft-button" :disabled="busy" @click="changeJob('cancel')">取消识别</button>
@@ -640,6 +666,7 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
 
       <section class="building-map panel" aria-label="建筑影像与轮廓预览">
         <div ref="host" class="building-canvas" aria-label="卫星影像圈选地图" />
+        <OemPreparationProgress v-if="captureProgress" class="capture-progress" :progress="captureProgress" @cancel="captureAbort?.abort()" />
         <MapLegend v-if="workMode === 'heatmap'" :layers="previewLayers" />
         <div v-if="drawing || notice" class="map-note" role="status">
           <Pentagon v-if="drawing" :size="16" />
@@ -705,8 +732,11 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
 .job-status { width: fit-content; padding: 3px 8px; border-radius: 4px; background: #edf3ff; color: #1e40af; font-size: 12px; font-weight: 650; }
 .job-status[data-status="succeeded"] { background: #e6f5ed; color: #166534; }
 .job-status[data-status="failed"] { background: #fef0ef; color: #9f2525; }
+.job-progress { display: grid; gap: 4px; }
+.job-progress progress { width: 100%; accent-color: var(--blue); }
 .building-map { position: relative; min-height: 0; overflow: hidden; }
 .building-canvas { position: absolute; inset: 0; }
+.building-map .capture-progress { right: 60px; max-width: calc(100% - 72px); }
 .map-tools, .map-note, .map-selection { position: absolute; z-index: 2; }
 .map-tools { top: 12px; right: 12px; display: flex; flex-direction: column; gap: 2px; padding: 4px; }
 .map-note, .map-selection { left: 12px; display: flex; align-items: center; gap: 6px; padding: 8px 10px; border: 1px solid #d5dfeb; border-radius: 6px; background: #fff; color: #334155; font-size: 13px; }

@@ -66,6 +66,30 @@ def test_capture_and_registered_upload_use_the_building_job_service(client, monk
     assert len(submissions) == 2 and submissions[0] != submissions[1]
 
 
+def test_status_exposes_only_current_running_progress(client, monkeypatch):
+    from app.database import SessionLocal
+    from app.models import BuildingJob
+    from app.services import building_jobs
+
+    identity = str(uuid4())
+    with SessionLocal() as session:
+        session.add(BuildingJob(id=identity, remote_id='worker', input_sha256='test',
+                                status='queued', bounds=[0, 0, 1, 1]))
+        session.commit()
+    outline = {'stage': 'outline', 'done': 6, 'total': 16}
+    height = {'stage': 'height', 'done': 1, 'total': 4}
+    reports = iter([{'status': 'queued'}, {'status': 'running'},
+                    {'status': 'running', 'progress': outline}, {'status': 'running', 'progress': height},
+                    {'status': 'cancelled', 'progress': height}])
+    monkeypatch.setattr(building_jobs, 'remote_request', lambda method, path: next(reports))
+    route = f'/api/buildings/jobs/{identity}'
+    for expected in (None, None, outline, height):
+        assert client.get(route).json()['progress'] == expected
+    cancelled = client.delete(route).json()
+    assert cancelled['status'] == 'cancelled' and cancelled['progress'] is None
+    assert client.get(route).json()['progress'] is None
+
+
 def test_completed_result_is_downloadable_and_publish_is_idempotent(client, monkeypatch):
     from app.services import building_jobs
 

@@ -96,12 +96,13 @@ def task_time(job):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
-def document(job):
+def document(job, *, progress=None):
     prefix = f'/api/buildings/jobs/{job.id}'
     return {'id': job.id, 'status': job.status, 'error': job.error, 'bounds': job.bounds,
             'mode': 'provided' if (directory(job) / 'footprints.geojson').is_file() else 'auto',
             'created_at': task_time(job).isoformat(),
             'image_url': prefix + '/image',
+            'progress': progress if job.status == 'running' else None,
             'artifact_url': prefix + '/artifacts' if job.status == 'succeeded' else None}
 
 
@@ -226,18 +227,21 @@ def submit(session, path, key, footprints=None, footprint_asset_id=None, footpri
 
 def sync_active(session, job, method):
     if job.status not in ACTIVE:
-        return job
+        return job, None
     remote = remote_request(method, f'/v1/jobs/{job.remote_id}')
     reserve_writer(session)
     session.refresh(job)
+    progress = None
     if job.status in ACTIVE and not (job.status == 'running' and remote['status'] == 'queued'):
         job.status, job.error = remote['status'], remote.get('error', '')
+        progress = remote.get('progress')
     session.commit()
-    return job
+    return job, progress
 
 
 def refresh(session, job):
-    return sync_active(session, job, 'GET')
+    job, _ = sync_active(session, job, 'GET')
+    return job
 
 
 def cancel(session, job):
@@ -248,7 +252,8 @@ def cancel(session, job):
         if job.status == 'prepared':
             job.status = 'cancelled'
         session.commit()
-    return sync_active(session, job, 'DELETE')
+    job, _ = sync_active(session, job, 'DELETE')
+    return job
 
 
 def delete(session, identity):

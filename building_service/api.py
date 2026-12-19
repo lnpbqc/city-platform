@@ -36,12 +36,15 @@ def configured_inference():
         raise ValueError("BUILDING_DEVICE 应设为 auto、cpu 或 cuda")
     outlines, heights, selected_device = load_models(directory, device)
 
-    def inference(path, *, footprints=None, cancelled=lambda: False):
+    def inference(path, *, footprints=None, cancelled=lambda: False, progress=None):
         def report_tiles(completed, total):
             logger.info("Building job %s outline tiles=%d/%d", Path(path).parent.name, completed, total)
+            if progress is not None:
+                progress("outline", completed, total)
 
+        height_progress = partial(progress, "height") if progress is not None else None
         return infer_geotiff(path, outline=partial(outlines, cancelled=cancelled, progress=report_tiles),
-                             height=partial(heights, cancelled=cancelled),
+                             height=partial(heights, cancelled=cancelled, progress=height_progress),
                              footprints=footprints, cancelled=cancelled)
     inference.device = selected_device
     return inference
@@ -72,6 +75,8 @@ class Jobs:
 
     def update(self, identity, **changes):
         record = {**self.records[identity], **changes}
+        if record["status"] != "running":
+            record.pop("progress", None)
         write_json(self.root / identity / "job.json", record)
         self.records[identity] = record
         return dict(record)
@@ -148,6 +153,13 @@ class Jobs:
     def run(self, identity):
         directory = self.root / identity
         cancelled = lambda: self.stopping.is_set() or self.get(identity)["status"] == "cancelled"
+
+        def report_progress(stage, done, total):
+            with self.lock:
+                record = self.records[identity]
+                if record["status"] == "running" and not self.stopping.is_set():
+                    record["progress"] = {"stage": stage, "done": done, "total": total}
+
         try:
             with self.lock:
                 if self.stopping.is_set() or identity not in self.records or self.records[identity]["status"] != "queued":
@@ -161,9 +173,10 @@ class Jobs:
                 footprints = json.loads(source.read_bytes())
                 if not isinstance(footprints, dict):
                     raise ValueError("轮廓须为 WGS84 GeoJSON FeatureCollection")
-                result = self.infer(directory / "input.tif", footprints=footprints, cancelled=cancelled)
+                result = self.infer(directory / "input.tif", footprints=footprints, cancelled=cancelled,
+                                    progress=report_progress)
             else:
-                result = self.infer(directory / "input.tif", cancelled=cancelled)
+                result = self.infer(directory / "input.tif", cancelled=cancelled, progress=report_progress)
             with self.lock:
                 if self.records[identity]["status"] == "running":
                     if self.stopping.is_set():
@@ -182,6 +195,7 @@ class Jobs:
                     try:
                         self.update(identity, status="failed", error=str(failure))
                     except OSError:
+                        self.records[identity].pop("progress", None)
                         self.records[identity].update(status="failed", error="任务状态写入失败")
                         logger.exception("Cannot persist Building job %s", identity)
         finally:

@@ -16,6 +16,7 @@ def test_normalized_height_does_not_accumulate_density():
     one = grid([building()])
     many = grid([building()] * 10)
     assert one['heights'] == many['heights']
+    assert one['alpha'] == many['alpha']
     assert {v for v in one['heights'] if v is not None} == {30}
     assert None in one['heights']
     assert one['building_count'] == 1 and many['building_count'] == 10
@@ -24,18 +25,43 @@ def test_normalized_height_does_not_accumulate_density():
 def test_height_average_mask_and_distance():
     same = grid([building(10), building(90)])
     assert {v for v in same['heights'] if v is not None} == {50}
-    separated = grid([building(10), building(90, lon=113.561)])
+    separated = grid([building(10), building(90, lon=113.563)])
     values = [v for v in separated['heights'] if v is not None]
     assert min(values) == 10 and max(values) == 90
     assert any(10 < v < 90 for v in values)
+    center = separated['height'] // 2 * separated['width'] + separated['width'] // 2
+    assert 35 < separated['heights'][center] < 65
+    assert 0 < separated['alpha'][center] < 1
     # Row-major data starts at the north edge of the geographic extent.
     assert len(separated['heights']) == separated['width'] * separated['height']
+
+
+def test_five_metre_grid_has_a_smooth_fade_and_transparent_outside():
+    result = grid([building(30)])
+    assert result['cell_size_m'] == 5
+    assert result['width'] == result['height'] == 80
+    assert len(result['alpha']) == len(result['heights'])
+    row = result['height'] // 2 * result['width']
+    left_half = result['alpha'][row:row + result['width'] // 2]
+    assert left_half[0] < .01 and left_half[-1] == 1
+    assert left_half == sorted(left_half)
+    assert sum(0 < alpha < 1 for alpha in left_half) > 10
+    assert all(alpha == 0 for h, alpha in zip(result['heights'], result['alpha']) if h is None)
+    assert result['alpha'][0] == 0
+
+
+def test_statistics_use_raw_valid_building_heights_not_clamped_grid_values():
+    result = grid([building(h) for h in [5, 30, 150, 200, 201, 600, None, 1001]])
+    assert result['height_stats'] == {'min_m': 5, 'median_m': 175, 'max_m': 600, 'above_200_count': 2}
+    assert result['building_count'] == 6
+    assert {v for v in grid([building(600)])['heights'] if v is not None} == {600}
 
 
 @pytest.mark.parametrize('height', [None, True, '20', 0, -1, 1001, float('nan'), float('inf')])
 def test_invalid_height_is_empty(height):
     result = grid([building(height)])
     assert result['building_count'] == 0 and result['bounds'] is None
+    assert result['alpha'] == [] and result['height_stats'] is None
 
 
 def test_grid_side_is_bounded_and_sparse_gaps_stay_empty():
@@ -43,6 +69,7 @@ def test_grid_side_is_bounded_and_sparse_gaps_stay_empty():
     assert max(result['width'], result['height']) <= 1024
     assert result['cell_size_m'] > 20
     assert result['heights'].count(None) > len(result['heights']) / 2
+    assert sum(a == 0 for a in result['alpha']) > len(result['alpha']) / 2
 
 
 def task(features):
@@ -63,7 +90,9 @@ def test_heatmap_publication_survives_task_deletion_and_catalog_reload(client, m
     from app.services import building_jobs, building_heatmap
     identity = task([building(20), building(60, lon=113.561)])
     base = f'/api/buildings/jobs/{identity}'
-    assert client.get(base + '/heatmap').json()['building_count'] == 2
+    preview = client.get(base + '/heatmap').json()
+    assert preview['building_count'] == 2 and preview['cell_size_m'] == 5
+    assert preview['height_stats'] == {'min_m': 20, 'median_m': 40, 'max_m': 60, 'above_200_count': 0}
     response = client.post(base + '/publish?display=heatmap')
     assert response.status_code == 200, response.text
     layer = response.json()
@@ -75,7 +104,7 @@ def test_heatmap_publication_survives_task_deletion_and_catalog_reload(client, m
     reference = {'layer_id': layer['id'], 'asset_id': layer['asset_id'], 'version': layer['asset_version']}
     published = client.post('/api/map/building-height-heatmap', json=reference)
     assert published.status_code == 200, published.text
-    assert published.json()['building_count'] == 2
+    assert published.json() == preview
     catalog = client.get('/api/layers/catalog').json()
     assert next(item for item in catalog if item['id'] == layer['id'])['building_display'] == 'heatmap'
     monkeypatch.setattr(building_jobs, 'remote_request', lambda *a, **kw: {'purged': True})

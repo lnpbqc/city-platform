@@ -51,6 +51,16 @@ class BuildingInferenceTests(TestCase):
             predict_heights(np.zeros((1036, 1036, 3), dtype=np.uint8), predict, cancelled=lambda: bool(calls))
         self.assertEqual(len(calls), 1)
 
+    def test_height_progress_counts_completed_windows(self):
+        from building_service.predictors import predict_heights
+
+        progress = []
+        image = np.zeros((1036, 1036, 3), dtype=np.uint8)
+        result = predict_heights(image, lambda chip: np.ones(chip.shape[:2], dtype=np.float32),
+                                 progress=lambda done, total: progress.append((done, total)))
+        self.assertEqual(progress, [(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)])
+        np.testing.assert_array_equal(result, 1)
+
     def test_outline_cancellation_stops_before_the_next_batch(self):
         from building_service.predictors import predict_outlines
         calls = []

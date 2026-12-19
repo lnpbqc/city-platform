@@ -98,7 +98,8 @@ def upload(session: SessionDep, image: Annotated[UploadFile, File()],
 
 @router.get('/{identity}')
 def status(identity: str, session: SessionDep):
-    return jobs.document(jobs.refresh(session, jobs.get_job(session, identity)))
+    job, progress = jobs.sync_active(session, jobs.get_job(session, identity), 'GET')
+    return jobs.document(job, progress=progress)
 
 
 @router.delete('/{identity}')

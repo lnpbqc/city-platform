@@ -18,7 +18,7 @@ class JobApiTests(TestCase):
         started, release, pending_done = Event(), Event(), Event()
         calls = []
 
-        def infer(path, *, cancelled):
+        def infer(path, *, cancelled, progress):
             calls.append(path.parent.name)
             started.set()
             if not release.wait(5):
@@ -56,12 +56,18 @@ class JobApiTests(TestCase):
             self.wait_for(client, retry, 'succeeded')
 
     def test_cancel_signal_reaches_predictor_and_allows_deletion(self):
-        started, release, stopped = Event(), Event(), Event()
-        def infer(_, *, cancelled):
+        started, continue_outline, height_started, release, stopped = (Event() for _ in range(5))
+        def infer(_, *, cancelled, progress):
+            progress('outline', 6, 16)
             started.set()
+            if not continue_outline.wait(5):
+                raise RuntimeError('test did not release outline predictor')
+            progress('height', 1, 4)
+            height_started.set()
             if not release.wait(5):
                 raise RuntimeError('test did not release predictor')
             if cancelled():
+                progress('height', 2, 4)
                 stopped.set()
                 raise InterruptedError('已取消')
             return EMPTY_RESULT
@@ -70,10 +76,17 @@ class JobApiTests(TestCase):
             route = f'/v1/jobs/{identity}'
             try:
                 self.assertTrue(started.wait(1))
-                self.assertEqual(client.delete(route).json()['status'], 'cancelled')
+                self.assertEqual(client.get(route).json()['progress'], {'stage': 'outline', 'done': 6, 'total': 16})
+                continue_outline.set()
+                self.assertTrue(height_started.wait(1))
+                self.assertEqual(client.get(route).json()['progress'], {'stage': 'height', 'done': 1, 'total': 4})
+                cancelled = client.delete(route).json()
+                self.assertEqual(cancelled['status'], 'cancelled')
+                self.assertNotIn('progress', cancelled)
                 self.assertEqual(client.delete(route + '?purge=true').status_code, 409)
                 release.set()
                 self.assertTrue(stopped.wait(1))
+                self.assertNotIn('progress', client.get(route).json())
                 deadline = monotonic() + 2
                 while client.delete(route + '?purge=true').status_code == 409 and monotonic() < deadline:
                     sleep(.01)
@@ -82,6 +95,7 @@ class JobApiTests(TestCase):
                 next_job = self.submit(client, key='next-job').json()['id']
                 self.wait_for(client, next_job, 'succeeded')
             finally:
+                continue_outline.set()
                 release.set()
 
     def setUp(self):
@@ -101,18 +115,24 @@ class JobApiTests(TestCase):
         root = Path(__file__).resolve().parents[1]
         load.assert_called_once_with(root / "models/test", "cpu")
 
-    def test_configured_inference_passes_cancellation_to_both_predictors(self):
+    def test_configured_inference_passes_cancellation_and_progress_to_both_predictors(self):
         outline, height = Mock(), Mock()
         cancelled = lambda: True
+        progress = Mock()
         with patch('building_service.api.load_models', return_value=(outline, height, 'cpu')), \
                 patch('building_service.api.infer_geotiff') as pipeline:
-            configured_inference()('input.tif', cancelled=cancelled)
+            configured_inference()('input.tif', cancelled=cancelled, progress=progress)
         arguments = pipeline.call_args.kwargs
         self.assertIs(arguments['cancelled'], cancelled)
         arguments['outline']('pixels')
         arguments['height']('pixels')
         outline.assert_called_once_with('pixels', cancelled=cancelled, progress=ANY)
-        height.assert_called_once_with('pixels', cancelled=cancelled)
+        height.assert_called_once_with('pixels', cancelled=cancelled, progress=ANY)
+        outline.call_args.kwargs['progress'](6, 16)
+        progress.assert_called_once_with('outline', 6, 16)
+        progress.reset_mock()
+        height.call_args.kwargs['progress'](1, 4)
+        progress.assert_called_once_with('height', 1, 4)
 
     def submit(self, client, payload=b"test raster", key="trial"):
         return client.post(
@@ -201,7 +221,7 @@ class JobApiTests(TestCase):
 
     def test_footprints_are_part_of_the_job_identity(self):
         vector = {"type": "FeatureCollection", "features": []}
-        def infer(path, *, footprints, cancelled):
+        def infer(path, *, footprints, cancelled, progress):
             self.assertEqual(footprints, vector)
             return EMPTY_RESULT
         with TestClient(create_app(self.storage, lambda: infer)) as client:

@@ -13,12 +13,14 @@ const javascript = ts.transpileModule(descriptor.scriptSetup.content.replaceAll(
 }).outputText
 const create = new Function('require', 'defineProps', 'defineEmits', 'exports', `${javascript}
   return { workMode, mode, ready, current, heatmapData, previewLayers, heatOpacity, error, publishedLayer,
+    captureProgress, inferenceProgress, jobStage, cancelCapture() { captureAbort.abort() },
     switchWorkMode, selectJob, confirmImage, submitCapture, publish, attachFootprints,
-    configure(map) { controller = map; file = new File(['image'], 'image.png'); source = {}; plan.value = { selectedPixels: [8, 8] }; captureKey = 'capture'; } }
+    configure(map) { controller = map; file = new File(['image'], 'image.png'); source = {}; plan.value = { selectedPixels: [8, 8], tiles: Array(8) }; captureKey = 'capture'; } }
 `)
 const job = { id: 'job', status: 'succeeded', artifact_url: '/api/buildings/jobs/job/artifacts', bounds: [113, 23, 113.01, 23.01] }
-const grid = { width: 1, height: 1, heights: [30], bounds: job.bounds, building_count: 1, cell_size_m: 20 }
-function setup(t, data = grid) {
+const grid = { width: 1, height: 1, heights: [30], alpha: [1], bounds: job.bounds, building_count: 1, cell_size_m: 5,
+  height_stats: { min_m: 30, median_m: 30, max_m: 30, above_200_count: 0 } }
+function setup(t, data = grid, overrides = {}) {
   const calls = [], loaded = [], removed = [], hooks = []
   const controller = { remove: layer => removed.push(layer), load: async layer => { loaded.push(layer); layer.status = 'ready'; layer.attached = true },
     cancelAreaSelection() {}, setAreaPreview() {}, setCamera() {}, setImageOverlay: async () => {}, appearance() {}, tilt() {}, destroy() {} }
@@ -28,13 +30,14 @@ function setup(t, data = grid) {
     if (url.endsWith('/artifacts')) return { type: 'FeatureCollection', features: [] }
     if (url.endsWith('/overlay')) return { overlay_url: 'image', overlay_bounds: job.bounds }
     if (url.includes('/publish')) return { id: 'published', asset_id: job.id, building_display: url.split('=')[1] }
+    if (url.endsWith('/capture') && overrides.submit) return overrides.submit()
     if (url.endsWith('/upload') || url.endsWith('/capture')) return job
     return []
   }
   const modules = {
     vue: { ...vue, onMounted() {}, onBeforeUnmount: fn => hooks.push(fn) },
     uuid: { v4: randomUUID }, '../api/api': { request }, '../layers/types': { mapLayer },
-    '../oem/imageryCapture': { captureAvailableTiles: async () => ({ form: new FormData() }) },
+    '../oem/imageryCapture': { captureAvailableTiles: overrides.capture ?? (async () => ({ form: new FormData() })) },
   }
   const scope = vue.effectScope()
   const state = scope.run(() => create(id => modules[id] ?? {}, () => ({ layers: [] }), () => () => {}, {}))
@@ -42,6 +45,69 @@ function setup(t, data = grid) {
   t.after(() => { hooks.forEach(fn => fn()); scope.stop() })
   return { state, calls, loaded, removed }
 }
+
+test('tile capture uses the current attempt counters and shows crop progress until the job is returned', async t => {
+  let report, finishCapture, finishUpload, uploading
+  const posted = new Promise(resolve => { uploading = resolve })
+  const { state } = setup(t, grid, {
+    capture: (_source, _plan, _signal, progress) => new Promise(resolve => {
+      report = progress
+      finishCapture = () => resolve({ form: new FormData() })
+    }),
+    submit: () => new Promise(resolve => {
+      finishUpload = () => resolve(job)
+      uploading()
+    }),
+  })
+  const capture = state.submitCapture()
+  assert.deepEqual(state.captureProgress.value, { stage: '获取卫星瓦片', done: 0, total: 8 })
+  report(3, 8)
+  assert.deepEqual(state.captureProgress.value, { stage: '获取卫星瓦片', done: 3, total: 8 })
+  report(0, 4)
+  assert.deepEqual(state.captureProgress.value, { stage: '获取卫星瓦片', done: 0, total: 4 })
+  finishCapture()
+  await posted
+  assert.deepEqual(state.captureProgress.value, { stage: '上传影像并裁剪', done: null, total: null })
+  finishUpload()
+  await capture
+  assert.equal(state.captureProgress.value, null)
+})
+
+test('cancelling tile capture clears progress and leaves the selection ready to retry', async t => {
+  const { state, calls } = setup(t, grid, { capture: (_source, _plan, signal) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  }) })
+  const capture = state.submitCapture()
+  state.cancelCapture()
+  await capture
+  assert.equal(state.captureProgress.value, null)
+  assert.equal(state.error.value, '')
+  assert.equal(calls.length, 0)
+  const retry = state.submitCapture()
+  assert.equal(state.captureProgress.value.total, 8)
+  state.cancelCapture()
+  await retry
+})
+
+test('task progress follows the stage and supports older responses without counters', t => {
+  const { state } = setup(t)
+  state.current.value = { ...job, status: 'queued' }
+  assert.equal(state.jobStage.value, '等待推理')
+  assert.equal(state.inferenceProgress.value, null)
+  state.current.value = { ...job, status: 'running' }
+  assert.equal(state.jobStage.value, '识别中')
+  assert.equal(state.inferenceProgress.value, undefined)
+  const outline = { stage: 'outline', done: 6, total: 16 }, height = { stage: 'height', done: 1, total: 4 }
+  state.current.value = { ...job, status: 'running', progress: outline }
+  assert.equal(state.jobStage.value, '轮廓识别')
+  assert.deepEqual(state.inferenceProgress.value, outline)
+  state.current.value = { ...job, status: 'running', progress: height }
+  assert.equal(state.jobStage.value, '建筑估高')
+  assert.deepEqual(state.inferenceProgress.value, height)
+  state.current.value = { ...job, status: 'cancelled', progress: height }
+  assert.equal(state.jobStage.value, '已取消')
+  assert.equal(state.inferenceProgress.value, null)
+})
 
 test('switching result modes reuses the task and excludes provided footprints from heatmap inputs', async t => {
   const { state, calls, loaded, removed } = setup(t)

@@ -289,9 +289,13 @@ cd "$CITY_REPO"
 bash deploy/city.sh start
 bash deploy/city.sh status
 curl -fsS --retry 30 --retry-delay 2 --retry-connrefused http://127.0.0.1:8000/api/health
+
 curl -fsS --retry 30 --retry-delay 2 --retry-connrefused http://127.0.0.1:18744/health
+
 curl -fsS --retry 30 --retry-delay 2 --retry-connrefused http://127.0.0.1:18745/health
+
 curl -fsS --retry 30 --retry-delay 2 --retry-connrefused http://127.0.0.1:18746/health
+
 ```
 
 确认五项服务运行，后端和切片返回 `status=ok`、切片返回 `worker_alive=true`，OEM 返回 `ready=true` 且两种模型的 `available=true`，建筑服务返回 `ready=true`。打开 `http://节点IP:映射端口` 检查地图。

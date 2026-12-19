@@ -194,6 +194,7 @@ async function loadPage() {
   pageLoading.value = true
   inputAbort?.abort(); drawing.value = false; plan.value = null
   controller.value?.cancelAreaSelection()
+  controller.value?.setAreaPreview(null)
   route.value = oemRoute(window.location.hash)
   if (route.value.page !== 'select' && controller.value) { controller.value.destroy(); controller.value = undefined }
   error.value = ''; notice.value = ''; comparison.value = null; scope.value = 'batch'
@@ -225,9 +226,10 @@ function startDrawing() {
   error.value = ''; notice.value = ''; plan.value = null
   const map = controller.value
   if (!map) return
-  drawing.value = true
+  map.setAreaPreview(null)
   map.beginAreaSelection('polygon', (geometry: GeometryDocument) => {
     drawing.value = false
+    map.setAreaPreview(geometry)
     try {
       const mpp = map.getImageryMetersPerPixel()
       captureSource = map.getImagerySource()
@@ -236,6 +238,7 @@ function startDrawing() {
       if (plan.value.blocked) error.value = '单批超过 6400 万像素，请缩小选区，分批添加'
     } catch (failure) { error.value = message(failure) }
   }, () => { drawing.value = false })
+  drawing.value = true
 }
 async function prepare() {
   if (!plan.value || !captureSource || !task.value || preparing.value) return

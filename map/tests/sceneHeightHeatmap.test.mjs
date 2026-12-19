@@ -17,5 +17,5 @@ test('a saved heatmap restores its presentation and legend even without the orig
   assert.equal(restored.building_display, 'heatmap')
   assert.equal(restored.opacity, .6)
   assert.equal(restored.unit, '米')
-  assert.equal(restored.legend.at(-2).label, '200 米以上')
+  assert.equal(restored.legend.at(-2).label, '500 米以上')
 })

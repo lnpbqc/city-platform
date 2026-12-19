@@ -278,7 +278,7 @@ test('an older poll cannot move a newly prepared upload back to positioning', as
   } finally { globalThis.window = previousWindow }
 })
 
-test('finishing an OEM footprint keeps the tilted camera and uses its geographic geometry for capture', async () => {
+test('finishing an OEM footprint displays it before capture and redrawing clears it', async () => {
   const previousWindow = globalThis.window
   globalThis.window = { location: { hash: '#/simulation/oem/task/select' } }
   try {
@@ -287,7 +287,7 @@ test('finishing an OEM footprint keeps the tilted camera and uses its geographic
     const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
     const geometry = { type: 'Polygon', coordinates: [[[113, 23], [114, 23], [114, 24], [113, 23]]] }
     const camera = { longitude: 113.5, latitude: 23.5, height: 1200, heading: .5, pitch: -.7, roll: .1, scene_mode: '3d' }
-    const original = { ...camera }, provider = {}, captures = []
+    const original = { ...camera }, provider = {}, captures = [], previews = []
     const exports = {}
     new Function('require', 'exports', code)(name => {
       if (name === 'vue') return vue
@@ -304,14 +304,19 @@ test('finishing an OEM footprint keeps the tilted camera and uses its geographic
       return () => null
     } }))
     state.controller.value = { beginAreaSelection: (mode, callback) => { assert.equal(mode, 'polygon'); finish = callback },
+      setAreaPreview: value => previews.push(value),
       getCamera: () => camera, setCamera: value => Object.assign(camera, value),
       getImageryMetersPerPixel: () => 2.5, getImagerySource: () => provider }
     state.startDrawing()
     assert.equal(state.drawing.value, true)
     finish(geometry)
+    assert.deepEqual(previews, [null, geometry])
     assert.deepEqual(camera, original)
     assert.deepEqual(captures, [[provider, geometry, 2.5]])
     assert.equal(state.drawing.value, false)
     assert.equal(state.error.value, '')
+    state.startDrawing()
+    assert.deepEqual(previews, [null, geometry, null])
+    assert.equal(state.plan.value, null)
   } finally { globalThis.window = previousWindow }
 })
