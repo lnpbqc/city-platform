@@ -13,21 +13,44 @@ import mongKok from './mong-kok.json'
 import diamondHill from './diamond-hill.json'
 
 import fullExtent from './full-extent.json'
+import futian from './futian.json'
+import hkContext from './hk-context.json'
 
 const scenarios = [
-  { region: '香港 · 水深覆盖区', data: fullExtent },
-  { region: '香港 · 黄大仙', data: pilot },
-  { region: '香港 · 观塘', data: kwunTong },
-  { region: '香港 · 旺角', data: mongKok },
-  { region: '香港 · 钻石山', data: diamondHill },
-]
-const current = shallowRef(scenarios[0]!)
+  { region: '香港 · 水深覆盖区', data: fullExtent, key: 'full-extent' },
+  { region: '香港 · 黄大仙', data: pilot, key: 'wong-tai-sin' },
+  { region: '香港 · 观塘', data: kwunTong, key: 'kwun-tong' },
+  { region: '香港 · 旺角', data: mongKok, key: 'mong-kok' },
+  { region: '香港 · 钻石山', data: diamondHill, key: 'diamond-hill' },
+  { region: '深圳 · 福田区', data: futian, key: 'futian' },
+] as const
+const current = shallowRef<(typeof scenarios)[number]>(scenarios[0])
 const data = computed(() => current.value.data)
 const labels = ['很低', '低', '中', '高', '很高']
 const colors = ['#5cbac5', '#a1d76a', '#ffdc65', '#ff9345', '#ec4562']
 const host = ref<HTMLDivElement>()
 const selected = ref('')
 const road = computed(() => data.value.features.find(f => f.id === selected.value)?.properties)
+const isFutian = computed(() => current.value.key === 'futian')
+const local = computed(() => isFutian.value
+  ? futian.features.find(f => f.id === selected.value)?.properties.context
+  : undefined)
+const slopes: Record<string, Record<string, number>> = hkContext.slopes
+const slope = computed(() => local.value?.slope ?? slopes[current.value.key]?.[selected.value])
+const explanation = computed(() => {
+  const p = road.value
+  if (!p || p.pending) return '地表网格不能可靠反映这里的路面积水，因此暂不评级。'
+  const depth = p.depth_m * 100
+  const depthText = depth === 0 ? '为零' : depth < 0.1 ? '不足 0.1 厘米' : '约 ' + depth.toFixed(1) + ' 厘米'
+  const relative = local.value?.relative
+  const terrain = relative == null ? '' : relative <= -0.5
+    ? '沿线地势比周边低，雨水可能向这里汇集。'
+    : relative >= 0.5 ? '沿线地势比周边高，雨水可能流向较低处。' : '沿线与周边平均高差不到半米。'
+  const comparison = p.level >= 4 ? '高于' : '未超过'
+  const terrainNote = terrain || (slope.value != null && slope.value < 1 ? '周边地表较平缓。' : '')
+  return terrainNote + '沿线平均水深' + depthText + '，乘以道路权重后，指数' + comparison
+    + '本区高风险分界值 ' + data.value.limits[2] + '。等级仅作区域内比较，不代表通行安全。'
+})
 const point = computed(() => data.value.observations.find(p => 'survey-'+p.id === selected.value))
 const showPoints = ref(false)
 const notice = ref('')
@@ -139,7 +162,7 @@ function endpoint(which: 'start' | 'end') {
   if (!origin.value || !destination.value || !viewer) return
   if (origin.value === destination.value) { routeInfo.value = '请选择两个不同街段。'; return }
   const path = findRoute(data.value.features, origin.value, destination.value)
-  if (!path.length) { routeInfo.value = '当前区域没有符合条件的路线。已避开待核验街段和局部模拟峰值水深达到 0.30 米的街段。'; return }
+  if (!path.length) { routeInfo.value = '当前区域没有符合条件的路线。已避开待核验街段和局部峰值水深达到 0.30 米的街段。'; return }
   const positions = Cartesian3.fromDegreesArray([path[0]!.a,...path.map(e=>e.b)].flat())
   const line = viewer.entities.add({polyline:{positions,clampToGround:true,width:9,zIndex:4,material:Color.fromCssColorString('#087dc0')}})
   routeEntities.push(line.id)
@@ -249,17 +272,21 @@ onBeforeUnmount(() => { basemap?.destroy(); viewer?.destroy(); viewer = undefine
       <label for="flood-region">区域</label>
       <select id="flood-region" v-model="current"><option v-for="s in scenarios" :key="s.region" :value="s">{{ s.region }}</option></select>
       <h3>街段风险等级</h3>
-      <p>本次暴雨情景下的相对风险等级</p>
-      <p>按沿线长度计算平均模拟水深，乘以道路等级权重，各区域统一采用水深覆盖区的自然断点分级。</p>
+      <p v-if="isFutian">福田部分街段的降雨情景预测，位置配准待核验。仅供研究展示，不能用于实时导航。</p>
+      <p v-else>本次暴雨情景下的相对风险等级</p>
+      <p>按沿线长度计算平均{{ isFutian ? '预测' : '模拟' }}水深，乘以道路等级权重，按{{ isFutian ? '福田历史降雨模拟样本' : '香港水深覆盖区' }}的自然断点分级。</p>
       <div v-for="(label,i) in labels" :key="label" class="legend"><i :style="{background:colors[i]}"></i><b>{{ label }}</b><span>{{ i === 4 ? '> ' + data.limits[3] : (i ? '(' + data.limits[i-1] : '[0') + ', ' + data.limits[i] + ']' }}</span></div>
       <div class="legend"><i :style="{background:riskColor(0)}"></i><b>路面水深待核验</b><span>{{ pendingCount }} 段</span></div>
       <p>共 {{ data.features.length }} 段，其中 {{ data.features.length - pendingCount }} 段参与评级。</p>
       <p v-if="current.data === fullExtent">可评级街段中，沿线模拟水深全为零的也参与分级，归入“很低”。</p>
-      <label><input v-model="showPoints" type="checkbox"> 显示调查记录（{{ data.observations.length }} 条）</label>
+      <label v-if="data.observations.length"><input v-model="showPoints" type="checkbox"> 显示调查记录（{{ data.observations.length }} 条）</label>
 
       <section v-if="point"><h3>调查记录 {{ point.id }}</h3><p>调查水深 {{ point.observed }} 米<br>模拟水深 {{ point.simulated }} 米</p></section>
       <p v-if="!road && !point">点击彩色街段可查看风险等级和水深。</p>
-      <small>路网 © OpenStreetMap contributors · 水深及调查数据 <a href="https://zenodo.org/records/15226732" target="_blank" rel="noopener">Zenodo · CC BY 4.0</a></small>
+      <small>路网 © OpenStreetMap contributors ·
+        <template v-if="isFutian">基于 <a href="https://doi.org/10.6084/m9.figshare.30529031" target="_blank" rel="noopener">LarNO</a> 的水深预测</template>
+        <template v-else>水深及调查数据 <a href="https://zenodo.org/records/15226732" target="_blank" rel="noopener">Zenodo · CC BY 4.0</a> · 香港天文台 · Copernicus DEM</template>
+      </small>
       <p v-if="notice" role="status">{{ notice }}</p>
     </aside>
     <div class="map panel">
@@ -282,7 +309,8 @@ onBeforeUnmount(() => { basemap?.destroy(); viewer?.destroy(); viewer = undefine
       <section v-else-if="road" class="road-detail panel" aria-labelledby="road-detail-title">
         <header><strong>街段详情</strong><button type="button" aria-label="关闭街段详情" @click="selected = ''">×</button></header>
         <h2 id="road-detail-title">{{ road.name }}</h2>
-        <p>{{ current.region }}</p>
+        <p>{{ current.region }} · {{ isFutian ? '情景预测' : '情景模拟' }}</p>
+        <p class="reason">{{ explanation }}</p>
         <div v-if="eligible(data.features.find(f => f.id === selected)!)">
           <button @click="endpoint('start')">设为起点</button>
           <button @click="endpoint('end')">设为终点</button>
@@ -292,10 +320,18 @@ onBeforeUnmount(() => { basemap?.destroy(); viewer?.destroy(); viewer = undefine
           <div><dt>风险等级</dt><dd><i :style="{ background: riskColor(road.level) }"></i>{{ riskLabel(road.level, road.structure) }}</dd></div>
           <div v-if="road.level === 0"><dt>核验原因</dt><dd>{{ [road.structure === 'bridge' ? '桥面与地表高程不同' : road.structure === 'tunnel' ? '地下通道' : road.structure === 'layer' ? '非零道路层级' : '', road.cover_type === 'limited' ? '部分覆盖结构' : road.cover_type === 'yes' ? '有覆盖结构' : '', road.post_event ? '道路日期晚于暴雨（' + road.post_event + '）' : '', road.audit_flag ? '极值复核名单' : ''].filter(Boolean).join('、') }}</dd></div>
           <div><dt>{{ road.level ? '长度加权平均水深' : '原始格网沿线平均水深' }}</dt><dd>{{ road.depth_m.toFixed(3) }} 米</dd></div>
-          <div><dt>{{ road.level ? '局部模拟峰值水深' : '原始格网局部峰值' }}</dt><dd>{{ road.peak_m.toFixed(3) }} 米</dd></div>
+          <div><dt>{{ road.level ? (isFutian ? '局部预测峰值水深' : '局部模拟峰值水深') : '原始格网局部峰值' }}</dt><dd>{{ road.peak_m.toFixed(3) }} 米</dd></div>
+          <template v-if="local">
+            <div><dt>沿线 6 小时累计雨量</dt><dd>{{ local.rainTotal.toFixed(1) }} 毫米</dd></div>
+            <div><dt>沿线最强 1 小时雨量</dt><dd>{{ local.rainHour.toFixed(1) }} 毫米</dd></div>
+            <div><dt>与周边平均地势相比</dt><dd>{{ Math.abs(local.relative) < 0.05 ? '基本持平' : (local.relative < 0 ? '低 ' : '高 ') + Math.abs(local.relative).toFixed(1) + ' 米' }}</dd></div>
+          </template>
+          <div v-else><dt>天文台站两日累计雨量</dt><dd>{{ hkContext.rainTotal }} 毫米</dd></div>
+          <div v-if="slope != null"><dt>周边地表平均坡度</dt><dd>{{ slope.toFixed(1) }}°</dd></div>
           <div><dt>道路权重</dt><dd>{{ road.weight }}</dd></div>
           <div v-if="road.level"><dt>街段风险指数</dt><dd>{{ road.score }}</dd></div>
         </dl>
+        <small>{{ isFutian ? '雨量取沿线网格平均值。地势与周边 220 米范围的平均高程比较。' : '两日雨量来自香港天文台总部，只反映区域降雨背景。' }}地表坡度与路面坡度可能不同。</small>
       </section>
       <section v-else-if="showRoutePanel" class="road-detail panel" aria-label="车辆避险路线">
         <header><strong>车辆避险路线</strong><button aria-label="关闭路线详情" @click="showRoutePanel = false">×</button></header>
@@ -319,6 +355,7 @@ onBeforeUnmount(() => { basemap?.destroy(); viewer?.destroy(); viewer = undefine
 .road-detail button { color: #475569; background: transparent; font-size: 20px; }
 .road-detail h2 { margin: 12px 0 4px; font-size: 19px; }
 .road-detail p { margin: 0 0 12px; }
+.road-detail .reason { padding: 8px 10px; background: #f2f7ff; border-radius: 6px; font-size: 14px; color: #27446b; }
 .road-detail dl { margin: 0; }
 .road-detail dl div { padding: 10px 0; border-top: 1px solid var(--line); }
 .road-detail dt { color: #475569; }
