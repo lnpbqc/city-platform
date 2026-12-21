@@ -164,7 +164,7 @@ def infer_geotiff(path, outline, height, *, footprints=None, cancelled=lambda: F
             "type": "Feature",
             "geometry": transform_geom(crs, "EPSG:4326", mapping(projected)),
             "properties": {
-                "footprint_model": "Pix2Poly WHU",
+                "footprint_model": "SAMPolyBuild WHU-Mix",
                 "height_model": "RS3DAda",
                 "model_height_estimate_m": median if median is not None and median > 0 else None,
             },

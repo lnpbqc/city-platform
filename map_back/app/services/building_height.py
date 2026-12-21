@@ -6,7 +6,8 @@ from app.models import Asset, Layer
 
 BUILDING_LAYER_CATEGORY = '建筑轮廓与高度'
 MODEL_SOURCE_SUFFIX = ' · RS3DAda'
-BUILDING_ASSET_SOURCES = ('Pix2Poly WHU' + MODEL_SOURCE_SUFFIX, '已有轮廓' + MODEL_SOURCE_SUFFIX)
+BUILDING_ASSET_SOURCES = ('SAMPolyBuild WHU-Mix' + MODEL_SOURCE_SUFFIX,
+                          'Pix2Poly WHU' + MODEL_SOURCE_SUFFIX, '已有轮廓' + MODEL_SOURCE_SUFFIX)
 
 
 def is_building_layer(layer):

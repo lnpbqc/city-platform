@@ -1,15 +1,14 @@
-"""Load the pinned Pix2Poly WHU and RS3DAda models from local checkpoints."""
+"""Load the pinned SAMPolyBuild WHU-Mix and RS3DAda models from local checkpoints."""
 
 from functools import partial
 from math import ceil
-from types import SimpleNamespace
 
 import numpy as np
 from shapely.geometry import Polygon
 
 
 def load_models(model_dir, device_name):
-    outlines = model_dir / "pix2poly-whu-epoch_499.pth"
+    outlines = model_dir / "sampolybuild-whumix.pth"
     heights = model_dir / "RS3DAda_vitl_DPT_height.pth"
     for path in (outlines, heights):
         if not path.is_file():
@@ -25,51 +24,22 @@ def load_models(model_dir, device_name):
 
 
 def load_outlines(checkpoint, device):
-    import torch
-    from .vendor.pix2poly.model import Decoder, Encoder, EncoderDecoder
-    from .vendor.pix2poly.tokenizer import Tokenizer
-    from .vendor.pix2poly.utils import permutations_to_polygons, postprocess, test_generate
+    from .vendor.sampolybuild.model import load_model
 
-    side = 224
-    cfg = SimpleNamespace(N_VERTICES=144)
-    cfg.MAX_LEN = 2 * cfg.N_VERTICES + 2
-    tokenizer = Tokenizer(1, side, side, side, cfg.MAX_LEN)
-    cfg.PAD_IDX = tokenizer.PAD_code
-    encoder = Encoder("vit_small_patch8_224_dino", pretrained=False, out_dim=256)
-    decoder = Decoder(cfg, tokenizer.vocab_size, (side // 8) ** 2, 256, 8, 6)
-    model = EncoderDecoder(cfg, encoder, decoder)
-    state = torch.load(checkpoint, map_location="cpu", weights_only=True, mmap=True)
-    model.load_state_dict(state["state_dict"], strict=True)
-    del state
-    model.eval().to(device)
-
-    def vectorize(images):
-        batch = torch.from_numpy(np.stack(images)).permute(0, 3, 1, 2).float().div_(255).to(device)
-        with torch.inference_mode():
-            encoded = model.encoder(batch)
-            # The upstream token loop calls predict once per token. Reuse the image features.
-            predictor = SimpleNamespace(predict=lambda _, tokens: model.decoder.predict(encoded, tokens),
-                                        scorenet1=model.scorenet1, scorenet2=model.scorenet2)
-            # The last step still provides the full feature sequence for vertex matching.
-            tokens, matches = test_generate(predictor, batch, tokenizer, max_len=cfg.MAX_LEN - 1)
-            vertices = postprocess(tokens, tokenizer)
-            corners = torch.full((len(images), cfg.N_VERTICES, 2), tokenizer.PAD_code, dtype=torch.float32)
-            for index, points in enumerate(vertices):
-                if points is not None and len(points):
-                    corners[index, :len(points)] = torch.as_tensor(points)
-            return permutations_to_polygons(matches, list(corners), out="torch")
-
-    return partial(predict_outlines, vectorize=vectorize, side=side, pad_code=tokenizer.PAD_code)
+    model = load_model(checkpoint, device)
+    return partial(predict_outlines, predict=model.predict)
 
 
 def tile_spans(length, size):
-    last = max(0, length - size)
-    starts = sorted({min(offset, last) for offset in range(0, last + 168, 168)})
+    starts = height_starts(length, size)
     seams = [0] + [(left + right + size) / 2 for left, right in zip(starts, starts[1:])] + [length]
     return list(zip(starts, seams, seams[1:]))
 
 
-def predict_outlines(image, vectorize, side, pad_code, *, cancelled=lambda: False, progress=None):
+def predict_outlines(image, predict, *, cancelled=lambda: False, progress=None):
+    from PIL import Image
+
+    side = 512
     rows, columns = image.shape[:2]
     canvas = np.pad(image, ((0, max(side - rows, 0)), (0, max(side - columns, 0)), (0, 0)), mode="edge")
     windows = [(y, x, north, west, south, east)
@@ -78,25 +48,24 @@ def predict_outlines(image, vectorize, side, pad_code, *, cancelled=lambda: Fals
     result = []
     if progress is not None:
         progress(0, len(windows))
-    for offset in range(0, len(windows), 6):
+    for completed, (y, x, north, west, south, east) in enumerate(windows, 1):
         if cancelled():
             raise InterruptedError("建筑识别已取消")
-        batch = windows[offset:offset + 6]
-        polygons = vectorize([canvas[y:y + side, x:x + side] for y, x, *_ in batch])
+        tile = canvas[y:y + side, x:x + side]
+        resized = np.asarray(Image.fromarray(tile).resize((1024, 1024), Image.Resampling.BILINEAR))
+        candidates = predict(resized)
         if cancelled():
             raise InterruptedError("建筑识别已取消")
-        for (y, x, north, west, south, east), candidates in zip(batch, polygons, strict=True):
-            for points in candidates:
-                xy = points[points[:, 0] != pad_code].cpu().numpy()[:, ::-1] + (x, y)
-                if len(xy) < 3 or not np.isfinite(xy).all():
-                    continue
-                polygon = Polygon(xy)
-                if polygon.is_valid and polygon.area >= 20:
-                    center = polygon.centroid
-                    if west <= center.x < east and north <= center.y < south:
-                        result.append(polygon)
+        for points, score in candidates:
+            if points is None or len(points) < 3 or score < 0.7 or not np.isfinite(points).all():
+                continue
+            polygon = Polygon(points * (side / 1024) + (x, y))
+            if polygon.is_valid and polygon.area >= 20:
+                center = polygon.centroid
+                if west <= center.x < east and north <= center.y < south:
+                    result.append(polygon)
         if progress is not None:
-            progress(offset + len(batch), len(windows))
+            progress(completed, len(windows))
     return result
 
 

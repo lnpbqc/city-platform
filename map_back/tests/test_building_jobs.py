@@ -104,7 +104,7 @@ def test_completed_result_is_downloadable_and_publish_is_idempotent(client, monk
         'type': 'Feature',
         'geometry': {'type': 'Polygon', 'coordinates': [[[113.56, 23.29], [113.56001, 23.29],
                        [113.56001, 23.28999], [113.56, 23.29]]]},
-        'properties': {'model_height_estimate_m': 8.8},
+        'properties': {'model_height_estimate_m': 8.8, 'footprint_model': 'SAMPolyBuild WHU-Mix'},
     }]}
     pending = {'id': 'test-worker', 'status': 'queued', 'error': ''}
     done = {**pending, 'status': 'succeeded'}
@@ -139,6 +139,7 @@ def test_completed_result_is_downloadable_and_publish_is_idempotent(client, monk
     assert first.status_code == second.status_code == 200, (first.text, second.text)
     layer = first.json()
     assert second.json()['id'] == layer['id']
+    assert layer['source'] == 'SAMPolyBuild WHU-Mix · RS3DAda'
     assert layer['map_attached'] is True and layer['map_visible'] is True
     created = datetime.fromisoformat(response.json()['created_at'])
     local_time = created.astimezone(timezone(timedelta(hours=8)))

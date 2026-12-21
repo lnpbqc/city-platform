@@ -13,7 +13,7 @@ if [ "$(id -u)" -eq 0 ] && ! command -v sudo >/dev/null 2>&1; then
   apt-get update && apt-get install -y sudo
 fi
 sudo apt-get update
-sudo apt-get install -y ca-certificates curl git build-essential libsqlite3-dev zlib1g-dev gnupg acl nano
+sudo apt-get install -y ca-certificates curl git build-essential libsqlite3-dev zlib1g-dev gnupg acl nano libgl1 libglib2.0-0
 ```
 
 没有 Conda 时先安装；已有 Conda 跳过此块：
@@ -132,7 +132,7 @@ uv run --no-sync --project building_service python -m building_service.prepare_m
 
 ```text
 building_service/models/
-├── pix2poly-whu-epoch_499.pth
+├── sampolybuild-whumix.pth
 └── RS3DAda_vitl_DPT_height.pth
 ```
 
@@ -269,7 +269,7 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
-模型服务的依赖或权重有变化时，按前面的对应部署步骤更新；普通代码更新无需重新准备模型。
+建筑服务依赖或权重有变化时，先安装系统库 `sudo apt-get install -y libgl1 libglib2.0-0`，再按前面的建筑服务 CPU 或 GPU 步骤同步依赖、准备权重。OEM 依赖或权重变化时按前面的 OEM 部署步骤更新。普通代码更新无需重新准备模型。
 
 ### 4.4 迁移、启动、检查
 

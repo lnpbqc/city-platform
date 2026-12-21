@@ -61,6 +61,7 @@ import type { TimeSeriesRecord } from '../temporal/temporalTypes'
 import { temporalColor } from '../temporal/temporal.ts'
 import { createMarkerOcclusion } from './markerOcclusion.ts'
 import { tilesCacheSettings, tilesCacheBudget } from './tilesCache.ts'
+import { keepLowerViewportTiles } from './tilesLowerGuard.ts'
 import { isEstimatedBuildingLayer } from '../layers/layerTree.ts'
 import { featureMeasure, coversBounds, expandBounds, intersectsBounds, type Bounds } from './buildingCache.ts'
 import { markerEyeOffset, circleMarkerImage } from './markerDepth.ts'
@@ -175,6 +176,7 @@ export function createMapController(
     selectionIndicator: false,
     requestRenderMode: true,
     maximumRenderTimeChange: Infinity,
+    depthPlaneEllipsoidOffset: -100,
     contextOptions: { webgl: { alpha: false } },
   })
   viewer.scene.globe.baseColor = Color.fromCssColorString('#d4e0e4')
@@ -894,7 +896,11 @@ export function createMapController(
       navigation(true)
       refreshViewports()
     }),
-    viewer.scene.morphComplete.addEventListener(() => { navigation(true); refreshViewports() })]
+    viewer.scene.morphComplete.addEventListener(() => {
+      syncTerrainDepth()
+      navigation(true)
+      refreshViewports()
+    })]
   if (options.onCameraMove) navigationCleanup.push(viewer.camera.moveStart.addEventListener(options.onCameraMove))
 
   function useCameraProjection(mode: CameraState['scene_mode']) {
@@ -1108,10 +1114,19 @@ export function createMapController(
     )
   }
 
+  function syncTerrainDepth() {
+    // An ellipsoid at zero height can cut through correctly placed photogrammetry.
+    const flat3D = viewer.scene.mode === SceneMode.SCENE3D && viewer.terrainProvider === flatTerrain
+    const visibleTiles = flat3D && [...entries].some(([layer, { resource }]) =>
+      resource instanceof Cesium3DTileset && !resource.isDestroyed() && resource.show && layer.opacity > 0)
+    viewer.scene.globe.depthTestAgainstTerrain = !visibleTiles
+  }
+
   function applyTerrain() {
     const target = terrainEnabled && worldTerrain ? worldTerrain : flatTerrain
     if (!alive || viewer.terrainProvider === target) return false
     viewer.terrainProvider = target
+    syncTerrainDepth()
     markerOcclusion.invalidate()
     viewer.scene.requestRender()
     return true
@@ -1535,11 +1550,12 @@ export function createMapController(
     const resource = entries.get(layer)?.resource
     if (!resource || !alive) { paintHighlights(); return }
     resource.show = layer.visible
-    if (resource instanceof Cesium3DTileset)
+    if (resource instanceof Cesium3DTileset) {
+      syncTerrainDepth()
       resource.style = new Cesium3DTileStyle({
         color: `color('white', ${layer.opacity})`,
       })
-    else {
+    } else {
       const color = Color.fromCssColorString(layer.color)
       for (const entity of resource.entities.values) {
         if (entity.rectangle?.material instanceof ImageMaterialProperty && layer.building_display === 'heatmap')
@@ -1626,6 +1642,7 @@ export function createMapController(
       for (const cleanup of entry.cleanup) cleanup()
       if (entry.resource) disposeResource(entry.resource)
       entries.delete(layer)
+      if (alive && entry.resource instanceof Cesium3DTileset) syncTerrainDepth()
       for (const id of poiHistory.keys()) if (id.startsWith(`${layer.id}:`)) poiHistory.delete(id)
       rebalanceTiles()
     }
@@ -2176,6 +2193,7 @@ export function createMapController(
           pending.destroy()
           return
         }
+        keepLowerViewportTiles(pending)
         layer.tilesModelOrigin = tilesetOrigin(pending.root?.transform)
         entry.diagnostic = { generation: ++tileGeneration, loaded: 0, unloaded: 0, last: performance.now() }
         diagnoseTiles(layer, entry, 'create', true)
@@ -2235,6 +2253,7 @@ export function createMapController(
     } catch (error) {
       if (current()) {
         if (pending) disposeResource(pending)
+        if (pending instanceof Cesium3DTileset) syncTerrainDepth()
         const cause = mapLoadError(error)
         layer.status = 'error'
         layer.error = `数据加载失败：${cause.message}`

@@ -12,6 +12,14 @@ dependencies = [
   "shapely==2.1.1",
   "scipy==1.15.3",
   "timm==0.9.16",
+  "mmcv-lite==2.0.1",
+  "mmengine==0.10.7",
+  "mmdet==3.0.0",
+  "opencv-python==4.11.0.86",
+  "scikit-image==0.26.0",
+  "einops==0.8.2",
+  "yapf==0.40.1",
+  "pillow>=9.5,<14",
 ]
 
 [project.optional-dependencies]

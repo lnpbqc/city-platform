@@ -319,7 +319,11 @@ def publish_result(session, job, display='model'):
         session.add(result)
         session.commit()
         return LayerOutput.model_validate(result)
-    source = '已有轮廓' if (directory(job) / 'footprints.geojson').is_file() else 'Pix2Poly WHU'
+    document = json.loads(path.read_bytes())
+    source = '已有轮廓' if (directory(job) / 'footprints.geojson').is_file() else 'SAMPolyBuild WHU-Mix'
+    if source != '已有轮廓' and any((feature.get('properties') or {}).get('footprint_model') == 'Pix2Poly WHU'
+                                for feature in document['features']):
+        source = 'Pix2Poly WHU'
     body = LayerInput(name=('高度热图 ' if display == 'heatmap' else '建筑轮廓 ') + task_time(job).astimezone(SHANGHAI).strftime('%Y-%m-%d %H:%M'),
                       type='geojson', url=f'/data-files/{job.id}/data.geojson',
                       category=BUILDING_LAYER_CATEGORY, source=f'{source} · RS3DAda')
@@ -327,7 +331,6 @@ def publish_result(session, job, display='model'):
     temporary.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=temporary) as work:
         content = Path(work)
-        document = json.loads(path.read_bytes())
         for feature in document['features']:
             geometry = feature.get('geometry') or {}
             properties = feature.get('properties') or {}

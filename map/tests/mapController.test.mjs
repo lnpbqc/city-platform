@@ -1635,6 +1635,38 @@ test('terrain occludes geometry instead of drawing underground faces on top of i
   controller.destroy()
 })
 
+test('visible 3D Tiles take precedence only over the flat 3D globe', async t => {
+  basemapTerrain = worldTerrain
+  const { controller, layer } = setup('3dtiles', undefined, undefined, { terrain: false })
+  t.after(() => controller.destroy())
+  t.mock.method(Cesium3DTileset, 'fromUrl', async () => new Cesium3DTileset())
+  const second = { ...layer, id: 'second', url: '/second' }
+  const { globe } = viewer.scene
+  await controller.load(second)
+  second.visible = false
+  controller.appearance(second)
+  assert.equal(globe.depthTestAgainstTerrain, true, 'hidden tiles do not affect the globe')
+  await controller.load(layer)
+  assert.equal(globe.depthTestAgainstTerrain, false, 'visible tiles keep their near surfaces')
+
+  controller.setMode(true)
+  assert.equal(globe.depthTestAgainstTerrain, true)
+  controller.setMode(false)
+  assert.equal(globe.depthTestAgainstTerrain, false)
+  await controller.setTerrain(true)
+  assert.equal(globe.depthTestAgainstTerrain, true, 'actual terrain still occludes models')
+  await controller.setTerrain(false)
+  assert.equal(globe.depthTestAgainstTerrain, false)
+
+  second.visible = true
+  controller.appearance(second)
+  layer.visible = false
+  controller.appearance(layer)
+  assert.equal(globe.depthTestAgainstTerrain, false, 'another visible tileset retains the setting')
+  controller.remove(second)
+  assert.equal(globe.depthTestAgainstTerrain, true)
+})
+
 test('explicit building height extrudes above terrain while ordinary or invalid polygons stay flat', async () => {
   const { controller, layer } = setup()
   const data = new GeoJsonDataSource()

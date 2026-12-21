@@ -102,7 +102,7 @@ uv run --no-sync --project building_service python -m building_service.prepare_m
 
 ```text
 building_service/models/
-├── pix2poly-whu-epoch_499.pth
+├── sampolybuild-whumix.pth
 └── RS3DAda_vitl_DPT_height.pth
 ```
 

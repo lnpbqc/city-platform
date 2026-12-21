@@ -1,6 +1,5 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest import TestCase
 
 import numpy as np
@@ -14,32 +13,58 @@ from building_service.inference import infer_geotiff
 
 
 class BuildingInferenceTests(TestCase):
-    def test_decoder_prefix_matches_padded_reference_and_finishes_with_full_features(self):
-        import torch
-        from building_service.vendor.pix2poly.model import Decoder
+    def test_outline_coordinates_threshold_and_overlap_ownership(self):
+        from building_service.predictors import predict_outlines
 
-        cfg = SimpleNamespace(MAX_LEN=8, PAD_IDX=10)
-        decoder = Decoder(cfg, vocab_size=11, encoder_len=3, dim=8, num_heads=2, num_layers=2).eval()
-        memory = torch.arange(48, dtype=torch.float32).reshape(2, 3, 8) / 48
-        tokens = torch.tensor([[0, 1, 2, 3, 4, 5, 6], [0, 2, 3, 10, 4, 8, 10]])
-        with torch.inference_mode():
-            for length in (1, 4, 7):
-                with self.subTest(length=length):
-                    prefix = tokens[:, :length]
-                    padded = torch.nn.functional.pad(prefix, (0, 7 - length), value=cfg.PAD_IDX)
-                    expected, expected_features = decoder(memory, padded)
-                    logits, features = decoder.predict(memory, prefix)
-                    self.assertEqual(features.shape[1], length)
-                    torch.testing.assert_close(logits, expected[:, length - 1])
-                    torch.testing.assert_close(features, expected_features[:, :length])
+        calls = []
+        points = np.array([[20, 20], [60, 20], [60, 60], [20, 60]])
+
+        def predict(image):
+            self.assertEqual(image.shape, (1024, 1024, 3))
+            calls.append(image)
+            return [(points, 0.8), (points + 100, 0.69)]
+
+        result = predict_outlines(np.zeros((512, 896, 3), dtype=np.uint8), predict)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(result), 1)  # The second tile's left edge belongs to the first tile.
+        self.assertEqual(result[0].bounds, (10, 10, 30, 30))
+
+    def test_detected_boxes_without_valid_polygons_return_empty_instances(self):
+        import torch
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from mmengine.config import ConfigDict
+        from mmengine.structures import InstanceData
+        from building_service.vendor.sampolybuild.model import heads
+        SAMAnchorPromptRoIHead = heads.SAMAnchorPromptRoIHead
+
+        def finish(mask_preds, results_list, **kwargs):
+            self.assertEqual(len(mask_preds), 1)
+            self.assertEqual(len(results_list[0]), 0)
+            return results_list
+
+        head = SimpleNamespace(expand_scale=0.1, mask_size=96, max_distance=11,
+                               test_cfg=ConfigDict(mask_thr_binary=0.5), pos_process_time=0,
+                               _mask_forward=lambda *a, **k: {
+                                   "mask_preds": torch.zeros((1, 1, 96, 96)),
+                                   "poly_preds": {"vmap": torch.zeros((1, 1, 24, 24)),
+                                                  "voff": torch.zeros((1, 2, 24, 24))}},
+                               mask_head=SimpleNamespace(predict_by_feat=finish))
+        meta = {"ori_shape": (1024, 1024), "scale_factor": (1., 1.)}
+        results = InstanceData(bboxes=torch.tensor([[10., 10., 40., 40.]]),
+                               scores=torch.tensor([0.8]), labels=torch.tensor([0]))
+        with patch("building_service.vendor.sampolybuild.heads.GetPolygons",
+                   return_value=([None], np.zeros(1), np.zeros(1, dtype=bool))):
+            output = SAMAnchorPromptRoIHead.predict_mask(head, [meta], [results])
+        self.assertEqual(len(output[0]), 0)
 
     def test_outline_progress_counts_completed_tiles(self):
         from building_service.predictors import predict_outlines
 
         progress = []
-        predict_outlines(np.zeros((600, 600, 3), dtype=np.uint8), lambda images: [[] for _ in images],
-                         224, -1, progress=lambda done, total: progress.append((done, total)))
-        self.assertEqual(progress, [(0, 16), (6, 16), (12, 16), (16, 16)])
+        predict_outlines(np.zeros((600, 600, 3), dtype=np.uint8), lambda image: [],
+                         progress=lambda done, total: progress.append((done, total)))
+        self.assertEqual(progress, [(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)])
 
     def test_height_cancellation_stops_before_the_next_tile(self):
         from building_service.predictors import predict_heights
@@ -61,16 +86,18 @@ class BuildingInferenceTests(TestCase):
         self.assertEqual(progress, [(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)])
         np.testing.assert_array_equal(result, 1)
 
-    def test_outline_cancellation_stops_before_the_next_batch(self):
+    def test_outline_cancellation_stops_before_the_next_tile(self):
         from building_service.predictors import predict_outlines
         calls = []
-        def vectorize(images):
-            calls.append(len(images))
-            return [[] for _ in images]
+
+        def predict(image):
+            calls.append(image.shape)
+            return []
+
         with self.assertRaises(InterruptedError):
-            predict_outlines(np.zeros((600, 600, 3), dtype=np.uint8), vectorize, 224, -1,
+            predict_outlines(np.zeros((600, 600, 3), dtype=np.uint8), predict,
                              cancelled=lambda: bool(calls))
-        self.assertEqual(calls, [6])
+        self.assertEqual(calls, [(1024, 1024, 3)])
 
     def setUp(self):
         directory = TemporaryDirectory()
@@ -101,6 +128,7 @@ class BuildingInferenceTests(TestCase):
         features = infer_geotiff(self.path, outlines, elevation)["features"]
         self.assertEqual(len(features), 2)
         self.assertEqual([f["properties"]["model_height_estimate_m"] for f in features], [6, 12])
+        self.assertTrue(all(f["properties"]["footprint_model"] == "SAMPolyBuild WHU-Mix" for f in features))
         self.assertTrue(all("map_extrude_height_m" not in f["properties"] for f in features))
         first, second = [shape(f["geometry"]) for f in features]
         self.assertTrue(first.is_valid and second.is_valid)
