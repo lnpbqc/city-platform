@@ -7,7 +7,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from app.database import FILES_DIR, SessionLocal
+from app.database import FILES_DIR, STORAGE_DIR, SessionLocal
 from app.models import Asset, AssetVersion, Layer
 from tools import import_tiles as cli
 
@@ -43,9 +43,11 @@ def test_volumes_publish_and_reject_repeat(client, tmp_path):
         assert asset.file_count == version.file_count == 2
         assert client.get(layer.url).json() == json.loads(manifest())
         assert client.get(layer.url.replace("tileset.json", "tile.glb")).content == data
+    assert not list(tmp_path.iterdir())
+    archive(tmp_path, "again.zip", {"tileset.json": manifest(), "tile.glb": data})
     with pytest.raises(ValueError, match="同名"):
         cli.import_tiles(tmp_path, "区域")
-    assert len(list(tmp_path.iterdir())) == 3
+    assert (tmp_path / "again.zip").exists()
 
 
 def test_restore_duplicates_and_overlap(client, tmp_path, capsys):
@@ -56,6 +58,8 @@ def test_restore_duplicates_and_overlap(client, tmp_path, capsys):
     layer = cli.import_tiles(tmp_path, "A", "restore")
     assert client.get(layer.url).json() == json.loads(manifest())
     assert "跳过" in capsys.readouterr().out
+    archive(tmp_path, "a.zip", {"tileset.json": manifest(), "tile.glb": b"x"})
+    archive(tmp_path, "b.zip", {"tileset.json": manifest(), "other.glb": b"y"})
     archive(tmp_path, "c.zip", {"tileset.json": manifest(x=100)})
     layer = cli.import_tiles(tmp_path, "B", "restore")
     children = client.get(layer.url).json()["root"]["children"]
@@ -100,7 +104,7 @@ def test_region_and_box():
     assert total["box"][7] > 3000
 
 
-def test_preflight_and_rollback(client, tmp_path, monkeypatch):
+def test_preflight_and_rollback(client, tmp_path, monkeypatch, capsys):
     before = set(FILES_DIR.iterdir())
     source = archive(tmp_path, "a.zip", {"tileset.json": manifest(), "tile.glb": b"x"})
     second = archive(tmp_path, "b.zip", {"tile.glb": b"y"})
@@ -127,7 +131,43 @@ def test_preflight_and_rollback(client, tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="rollback"):
         cli.import_tiles(tmp_path, "X")
     assert set(FILES_DIR.iterdir()) == before
-    assert source.exists()
+    assert not source.exists()
+    recovery = capsys.readouterr().err
+    assert any(str(file.parent) in recovery and file.read_bytes() == b"x"
+               for file in (STORAGE_DIR / "recovery").glob("*/tile.glb"))
     with SessionLocal() as session:
         assert not session.query(Asset).filter_by(name="X").first()
         assert not session.query(Layer).filter_by(name="X").first()
+
+
+def test_release_before_next_package(client, tmp_path, monkeypatch):
+    first = archive(tmp_path, "a.zip", {"tileset.json": manifest()})
+    second = archive(tmp_path, "b.zip", {"tile.glb": b"x"})
+    checks = []
+
+    def disk_usage(path):
+        checks.append(first.exists())
+        return SimpleNamespace(free=4096)
+
+    monkeypatch.setattr(cli.shutil, "disk_usage", disk_usage)
+    cli.import_tiles(tmp_path, "分批", "restore")
+    assert checks == [True, False]
+    assert not first.exists() and not second.exists()
+
+
+def test_bad_second_package_retains_first(client, tmp_path, capsys):
+    first = archive(tmp_path, "a.zip", {"tileset.json": manifest()})
+    bad = archive(tmp_path, "b.zip", {"tile.glb": b"BAD-DATA"})
+    raw = bad.read_bytes().replace(b"BAD-DATA", b"BAD-CRC!")
+    bad.unlink()
+    parts = [tmp_path / f"b.zip.{i:03}" for i in (1, 2)]
+    parts[0].write_bytes(raw[:40])
+    parts[1].write_bytes(raw[40:])
+    last = archive(tmp_path, "c.zip", {"last.glb": b"end"})
+    with pytest.raises(cli.BadZipFile):
+        cli.import_tiles(tmp_path, "坏包", "restore")
+    assert not first.exists() and last.exists() and all(p.exists() for p in parts)
+    recovery = capsys.readouterr().err
+    assert any(str(file.parent) in recovery and file.read_text() == manifest()
+               for file in (STORAGE_DIR / "recovery").glob("*/tileset.json"))
+    assert not any(str(file.parent) in recovery for file in (STORAGE_DIR / "recovery").glob("*/tile.glb"))

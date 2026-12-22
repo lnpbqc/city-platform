@@ -5,11 +5,13 @@
   uv run --no-sync python tools/import_tiles.py /data/parts --name 广州白模 --mode restore
   uv run --no-sync python tools/import_tiles.py /data/areas --name 广州白模 --mode combine
 
-每次只处理指定目录直属的 ZIP 和 .zip.001 等连续分卷。源文件保留。
+警告：指定目录直属的每个 ZIP 解压校验后立即删除，分卷整组解压后删除。
+删除发生在整批入库前。失败时请按输出路径查找已解压文件，不要直接重跑剩余包。
 """
 import argparse
 from bisect import bisect_right
 from contextlib import ExitStack
+from datetime import datetime, timezone
 import io
 import json
 import math
@@ -18,7 +20,6 @@ import re
 import shutil
 import stat
 import sys
-from tempfile import TemporaryDirectory
 from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
@@ -30,11 +31,11 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.database import FILES_DIR, STORAGE_DIR, SessionLocal
-from app.models import Layer
+from app.models import Asset, Layer
 from app.schemas.layers import LayerInput
 from app.services import layers
 from app.services.asset_metadata import _IDENTITY, build_metadata
-from app.services.assets import inventory_directory, lock_catalog
+from app.services.assets import ensure_initial_version, inventory_directory, lock_catalog
 from app.services.tiles_calibration_geometry import _affine, _rewrite_volume
 from app.services.uploads import FILE_LIMIT, read_json
 
@@ -134,60 +135,97 @@ def archives(folder):
     return groups
 
 
+def source_state(path):
+    info = path.lstat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
 def extract(groups, mode, destination):
     entries = {}
     directories = set()
-    needed = count = 0
+    packages = []
+    count = 0
     with ExitStack() as stack:
+        # Check all names before deleting any source. Close each ZIP before unlinking it.
         for i, (name, parts) in enumerate(groups.items(), 1):
+            handles = stack.enter_context(ExitStack())
+            sources = {path: source_state(path) for path in parts.values()}
             source = parts.get(0)
             if source is None:
-                source = stack.enter_context(io.BufferedReader(Volumes([parts[k] for k in sorted(parts)])))
-            bundle = stack.enter_context(ZipFile(source))
+                source = handles.enter_context(io.BufferedReader(Volumes([parts[k] for k in sorted(parts)])))
+            bundle = handles.enter_context(ZipFile(source))
             count += len(bundle.filelist)
             if count > FILE_LIMIT:
                 raise ValueError(f"ZIP 条目数超过 {FILE_LIMIT}")
             prefix = PurePosixPath("parts", str(i)) if mode == "combine" else PurePosixPath()
-            seen = set()
+            files = {}
             for item in bundle.filelist:
                 path = prefix / zip_member_path(item)
                 key = str(path).casefold()
                 if item.is_dir():
                     directories.add(key)
                     continue
-                if key in seen:
+                if key in files:
                     raise ValueError(f"{name} 内重复文件：{path}")
-                seen.add(key)
                 directories.update(str(parent).casefold() for parent in path.parents)
-                entries.setdefault(key, []).append((path, name, bundle, item))
-                needed += ((item.file_size + 4095) // 4096) * 4096
-        if not entries:
-            raise ValueError("压缩包内没有文件")
+                entries[key] = entries.get(key, 0) + 1
+                files[key] = (destination / path, item)
+            if not files:
+                raise ValueError(f"{name} 内没有文件")
+            packages.append((name, sources, handles, bundle, files))
+
         top = {key.split('/')[0] for key in entries}
         root = "tileset.json"
         if root not in entries and len(top) == 1:
             root = next(iter(top)) + "/tileset.json"
-        for key, records in entries.items():
-            if key in directories or (len(records) > 1 and key != root):
+        for key, copies in entries.items():
+            if key in directories or (copies > 1 and key != root):
                 raise ValueError(f"重复文件路径或目录冲突：{key}")
-        free = shutil.disk_usage(destination).free
-        print(f"预计解压占用 {needed:,} 字节，可用 {free:,} 字节")
-        if needed > free:
-            raise ValueError("storage 磁盘空间不足")
+        if mode != "combine" and root not in entries:
+            raise ValueError("缺少根入口 tileset.json")
 
         roots = []
-        for key, records in entries.items():
-            for index, (path, name, bundle, item) in enumerate(records, 1):
-                target = destination / path
-                if len(records) > 1:
-                    target = target.with_name(f"root-{index}.json")
-                    if target.relative_to(destination).as_posix().casefold() in entries:
+        for name, sources, handles, bundle, files in packages:
+            if root in files:
+                target, item = files[root]
+                if entries[root] > 1:
+                    target = target.with_name(f"root-{len(roots) + 1}.json")
+                    key = target.relative_to(destination).as_posix().casefold()
+                    if key in entries or key in directories:
                         raise ValueError(f"生成入口与已有文件冲突：{target.name}")
+                    files[root] = (target, item)
+                roots.append((target, name))
+
+        for i, (name, sources, handles, bundle, files) in enumerate(packages, 1):
+            needed = sum(((item.file_size + 4095) // 4096) * 4096 for _, item in files.values())
+            free = shutil.disk_usage(destination).free
+            print(f"[{i}/{len(packages)}] {name} 预计占用 {needed:,} 字节，可用 {free:,} 字节", flush=True)
+            if needed > free:
+                raise ValueError(f"{name}：storage 磁盘空间不足")
+            for target, item in files.values():
                 target.parent.mkdir(parents=True, exist_ok=True)
-                with bundle.open(item) as src, target.open("xb") as out:
-                    shutil.copyfileobj(src, out, 1024 ** 2)
-                if key == root:
-                    roots.append((target, name))
+                with bundle.open(item) as src:
+                    out = target.open("xb")
+                    try:
+                        with out:
+                            # Reading to EOF verifies the ZIP member CRC.
+                            shutil.copyfileobj(src, out, 1024 ** 2)
+                            if out.tell() != item.file_size:
+                                raise OSError(f"解压长度不符：{item.filename}")
+                    except BaseException:
+                        target.unlink(missing_ok=True)
+                        raise
+            handles.close()
+            if mode == "combine":
+                find_entry(destination / "parts" / str(i))
+            elif root in files:
+                read_tileset(files[root][0])
+            for path, original in sources.items():
+                if source_state(path) != original:
+                    raise ValueError(f"源文件已变更，停止删除：{path}")
+            for path in sources:
+                path.unlink()
+                print(f"[已删除] {path}", flush=True)
     if mode == "combine":
         return [find_entry(destination / "parts" / str(i)) for i in range(1, len(groups) + 1)]
     if len(roots) <= 1:
@@ -327,11 +365,11 @@ def import_tiles(folder, name, mode=None):
     body = LayerInput(name=name, type="3dtiles", url=base_url + "tileset.json")
     with SessionLocal() as session:
         check_name(session, body.name)
-    temporary = STORAGE_DIR / "tmp"
-    temporary.mkdir(exist_ok=True)
-    with TemporaryDirectory(dir=temporary, prefix=identity) as work:
-        content = Path(work).resolve() / "content"
-        content.mkdir()
+    content = (STORAGE_DIR / "recovery" / identity).resolve()
+    content.mkdir(parents=True)
+    published = FILES_DIR / identity
+    print(f"[解压目录] {content}", flush=True)
+    try:
         roots = extract(groups, mode, content)
         relative = make_entry(content, roots).relative_to(content).as_posix()
         body = LayerInput(name=body.name, type="3dtiles", url=base_url + relative)
@@ -340,11 +378,33 @@ def import_tiles(folder, name, mode=None):
         with SessionLocal() as session:
             lock_catalog(session)
             check_name(session, body.name)
+            if published.exists() or published.is_symlink() or session.get(Asset, identity):
+                raise ValueError(f"发布目录已被占用：{published}")
+            original = next(iter(groups)) if len(groups) == 1 else folder.name
+            asset = Asset(id=identity, original_name=original[:255], name=body.name, type=body.type,
+                          entry_url=body.url, file_count=len(files), byte_size=sum(f["size"] for f in files),
+                          uploaded_at=datetime.now(timezone.utc))
+            session.add(asset)
+            session.flush()
+            ensure_initial_version(session, asset, metadata=metadata)
             session.info["upload"] = True
-            return layers._publish_asset(
-                session, body, identity, content, FILES_DIR / identity,
-                next(iter(groups)) if len(groups) == 1 else folder.name,
-                body.type, "", None, lambda: None, files=metadata["files"], metadata=metadata)
+            # The web publisher deletes failed uploads. Here the extracted files may be the only copy.
+            content.rename(published)
+            try:
+                return layers.create_layer(body, session, asset=asset)
+            except BaseException:
+                if not session.info.get("upload_committed"):
+                    published.rename(content)
+                raise
+    except BaseException:
+        if content.is_dir():
+            if any(content.iterdir()):
+                print(f"[导入中断] 已解压文件保留在 {content}", file=sys.stderr)
+            else:
+                content.rmdir()
+        elif published.exists():
+            print(f"[请核对登记状态] 文件位于 {published}", file=sys.stderr)
+        raise
 
 
 def main(argv=None):
