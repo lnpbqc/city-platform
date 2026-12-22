@@ -5,8 +5,8 @@
   uv run --no-sync python tools/import_tiles.py /data/parts --name 广州白模 --mode restore
   uv run --no-sync python tools/import_tiles.py /data/areas --name 广州白模 --mode combine
 
-警告：指定目录直属的每个 ZIP 解压校验后立即删除，分卷整组解压后删除。
-删除发生在整批入库前。失败时请按输出路径查找已解压文件，不要直接重跑剩余包。
+默认保留所有源包。指定 --delete-source 时，每个 ZIP 解压校验后立即删除，分卷整组处理。
+此时删除发生在整批入库前。失败时请按输出路径查找已解压文件，不要直接重跑剩余包。
 """
 import argparse
 from bisect import bisect_right
@@ -140,7 +140,7 @@ def source_state(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def extract(groups, mode, destination):
+def extract(groups, mode, destination, *, delete_source=False):
     entries = {}
     directories = set()
     packages = []
@@ -149,7 +149,7 @@ def extract(groups, mode, destination):
         # Check all names before deleting any source. Close each ZIP before unlinking it.
         for i, (name, parts) in enumerate(groups.items(), 1):
             handles = stack.enter_context(ExitStack())
-            sources = {path: source_state(path) for path in parts.values()}
+            sources = {path: source_state(path) for path in parts.values()} if delete_source else {}
             source = parts.get(0)
             if source is None:
                 source = handles.enter_context(io.BufferedReader(Volumes([parts[k] for k in sorted(parts)])))
@@ -356,7 +356,7 @@ def check_name(session, name):
         raise ValueError(f"已有同名图层：{name}")
 
 
-def import_tiles(folder, name, mode=None):
+def import_tiles(folder, name, mode=None, *, delete_source=False):
     groups = archives(folder)
     if len(groups) > 1 and not mode:
         raise ValueError("多个 ZIP 必须指定 --mode restore 或 --mode combine")
@@ -370,7 +370,7 @@ def import_tiles(folder, name, mode=None):
     published = FILES_DIR / identity
     print(f"[解压目录] {content}", flush=True)
     try:
-        roots = extract(groups, mode, content)
+        roots = extract(groups, mode, content, delete_source=delete_source)
         relative = make_entry(content, roots).relative_to(content).as_posix()
         body = LayerInput(name=body.name, type="3dtiles", url=base_url + relative)
         files = inventory_directory(content)
@@ -411,11 +411,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder", type=Path, help="存放 ZIP 或 ZIP 分卷的目录")
     parser.add_argument("--name", required=True, help="新图层名称")
+    parser.add_argument("--delete-source", action="store_true",
+                        help="每包解压校验成功后删除对应源包，默认保留")
     parser.add_argument("--mode", choices=["restore", "combine"],
                         help="restore 还原拆包目录，combine 合并完整瓦片集")
     args = parser.parse_args(argv)
     try:
-        layer = import_tiles(args.folder, args.name, args.mode)
+        layer = import_tiles(args.folder, args.name, args.mode, delete_source=args.delete_source)
     except (ValueError, OSError, BadZipFile, RuntimeError, HTTPException, SQLAlchemyError, EOFError) as exc:
         print(f"[错误] {exc}", file=sys.stderr)
         return 1

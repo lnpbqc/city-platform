@@ -27,14 +27,18 @@ def archive(folder, name, files):
     return path
 
 
-def test_volumes_publish_and_reject_repeat(client, tmp_path):
+@pytest.mark.parametrize("delete_source", [False, True])
+def test_volumes_publish_and_reject_repeat(client, tmp_path, delete_source):
     data = b"tile" * 20000
     path = archive(tmp_path, "model.zip", {"model/tileset.json": manifest(), "model/tile.glb": data})
     raw = path.read_bytes()
     path.unlink()
     for i, part in enumerate([raw[:17000], raw[17000:-10], raw[-10:]], 1):
         (tmp_path / f"model.zip.{i:03}").write_bytes(part)
-    assert cli.main([str(tmp_path), "--name", "区域"]) == 0
+    args = [str(tmp_path), "--name", "区域"]
+    if delete_source:
+        args.append("--delete-source")
+    assert cli.main(args) == 0
     with SessionLocal() as session:
         layer = session.query(Layer).filter_by(name="区域").one()
         asset = session.get(Asset, layer.asset_id)
@@ -43,10 +47,10 @@ def test_volumes_publish_and_reject_repeat(client, tmp_path):
         assert asset.file_count == version.file_count == 2
         assert client.get(layer.url).json() == json.loads(manifest())
         assert client.get(layer.url.replace("tileset.json", "tile.glb")).content == data
-    assert not list(tmp_path.iterdir())
+    assert len(list(tmp_path.iterdir())) == (0 if delete_source else 3)
     archive(tmp_path, "again.zip", {"tileset.json": manifest(), "tile.glb": data})
     with pytest.raises(ValueError, match="同名"):
-        cli.import_tiles(tmp_path, "区域")
+        cli.import_tiles(tmp_path, "区域", "restore", delete_source=True)
     assert (tmp_path / "again.zip").exists()
 
 
@@ -58,8 +62,7 @@ def test_restore_duplicates_and_overlap(client, tmp_path, capsys):
     layer = cli.import_tiles(tmp_path, "A", "restore")
     assert client.get(layer.url).json() == json.loads(manifest())
     assert "跳过" in capsys.readouterr().out
-    archive(tmp_path, "a.zip", {"tileset.json": manifest(), "tile.glb": b"x"})
-    archive(tmp_path, "b.zip", {"tileset.json": manifest(), "other.glb": b"y"})
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.zip", "b.zip"]
     archive(tmp_path, "c.zip", {"tileset.json": manifest(x=100)})
     layer = cli.import_tiles(tmp_path, "B", "restore")
     children = client.get(layer.url).json()["root"]["children"]
@@ -89,6 +92,7 @@ def test_command_from_tools(client, tmp_path):
         env={**os.environ, "PYTHONIOENCODING": "utf-8",
              "MAP_DATABASE_URL": f"sqlite:///{(FILES_DIR.parent / 'catalog.db').as_posix()}"})
     assert result.returncode == 0, result.stderr
+    assert (tmp_path / "test.zip").is_file()
     assert "命令行" in result.stdout
     with SessionLocal() as session:
         assert session.query(Layer).filter_by(name="命令行").one().url in result.stdout
@@ -131,7 +135,7 @@ def test_preflight_and_rollback(client, tmp_path, monkeypatch, capsys):
     with pytest.raises(RuntimeError, match="rollback"):
         cli.import_tiles(tmp_path, "X")
     assert set(FILES_DIR.iterdir()) == before
-    assert not source.exists()
+    assert source.exists()
     recovery = capsys.readouterr().err
     assert any(str(file.parent) in recovery and file.read_bytes() == b"x"
                for file in (STORAGE_DIR / "recovery").glob("*/tile.glb"))
@@ -150,7 +154,7 @@ def test_release_before_next_package(client, tmp_path, monkeypatch):
         return SimpleNamespace(free=4096)
 
     monkeypatch.setattr(cli.shutil, "disk_usage", disk_usage)
-    cli.import_tiles(tmp_path, "分批", "restore")
+    cli.import_tiles(tmp_path, "分批", "restore", delete_source=True)
     assert checks == [True, False]
     assert not first.exists() and not second.exists()
 
@@ -165,7 +169,7 @@ def test_bad_second_package_retains_first(client, tmp_path, capsys):
     parts[1].write_bytes(raw[40:])
     last = archive(tmp_path, "c.zip", {"last.glb": b"end"})
     with pytest.raises(cli.BadZipFile):
-        cli.import_tiles(tmp_path, "坏包", "restore")
+        cli.import_tiles(tmp_path, "坏包", "restore", delete_source=True)
     assert not first.exists() and last.exists() and all(p.exists() for p in parts)
     recovery = capsys.readouterr().err
     assert any(str(file.parent) in recovery and file.read_text() == manifest()
