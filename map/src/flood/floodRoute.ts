@@ -1,13 +1,13 @@
 export type Street = {
   id: string
   geometry: { coordinates: number[][] }
-  properties: { nodes: string[]; name: string; oneway: string; access: string; pending: boolean; depth_m: number; peak_m: number }
+  properties: { nodes: string[]; name: string; oneway: string; access: string; pending: boolean; estimate_only?: boolean; depth_m: number | null; peak_m: number | null }
 }
 type Edge = { from: string; to: string; a: number[]; b: number[]; name: string; length: number; cost: number }
 const meters = (a: number[], b: number[]) => 111320 * Math.hypot((a[0]!-b[0]!)*Math.cos((a[1]!+b[1]!)*Math.PI/360), a[1]!-b[1]!)
 export function eligible(s: Street) {
   const p = s.properties
-  return !p.pending && p.peak_m < .30 && ['yes','permissive','designated'].includes(p.access)
+  return !p.pending && !p.estimate_only && p.depth_m != null && p.peak_m != null && p.peak_m < .30 && ['yes','permissive','designated'].includes(p.access)
     && ['no','0','false','yes','1','true','-1'].includes(p.oneway)
 }
 export function findRoute(streets: Street[], start: string, end: string) {
@@ -18,11 +18,11 @@ export function findRoute(streets: Street[], start: string, end: string) {
     else graph.set(edge.from, [edge])
   }
   for (const street of streets) {
-    if (!eligible(street)) continue
+    if (!eligible(street) || street.properties.depth_m == null) continue
     const p = street.properties
     const coords = street.geometry.coordinates
     const nodes = p.nodes
-    const depth = p.depth_m * 1000
+    const depth = street.properties.depth_m * 1000
     const speed = .0009*depth*depth - .5529*depth + 86.9448
     function connect(from: string, to: string, a: number[], b: number[]) {
       const length = meters(a,b)
