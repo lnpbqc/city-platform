@@ -1,0 +1,38 @@
+{
+  "bounds": [
+    113.81,
+    22.12,
+    114.46,
+    22.58
+  ],
+  "minimum": 0,
+  "maximum": 60.8,
+  "colors": [
+    "#ffffff",
+    "#ffded3",
+    "#ffab95",
+    "#fa775c",
+    "#ee462f",
+    "#c9231b",
+    "#83000c"
+  ],
+  "width": 1024,
+  "height": 768,
+  "maxLevel": 4,
+  "sha256": {
+    "terrain/Whole_HK_DTM_5m.zip": "785718f462ae6de3c9e1fed2bf9fe5affe1c1d739c0a969fd62cf3680b4b33ab",
+    "landuse/land2023_geotiff.zip": "0b6d5161228f1e44607dfb36167e17e2b294f98600148d62df0d78283300df39"
+  },
+  "rasterio": "1.4.3",
+  "method": "Horn 3x3",
+  "unit": "degree",
+  "spacingMetres": 5,
+  "validCells": 44443229,
+  "aboveScale": 58247,
+  "rawMaximum": 85.75129699707031,
+  "percentiles": [
+    19.827028274536133,
+    39.53553771972656,
+    49.65757751464844
+  ]
+}
