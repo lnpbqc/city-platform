@@ -1,4 +1,9 @@
-export type BasemapKind = 'imagery' | 'vector'
+export type LocalMapKind = 'dem' | 'rain' | 'slope'
+export type BasemapKind = 'imagery' | 'vector' | 'relief' | LocalMapKind
+
+export function localMap(kind: string | null | undefined): kind is LocalMapKind {
+  return kind === 'dem' || kind === 'rain' || kind === 'slope'
+}
 
 export const basemapStorageKey = 'city.map.basemap.v1'
 type BasemapStorage = Pick<Storage, 'getItem' | 'setItem'>
@@ -7,8 +12,13 @@ export function vectorBasemapConfigured(env: { VITE_TIANDITU_KEY?: string; VITE_
   return !!env.VITE_TIANDITU_KEY?.trim()
 }
 
-export function readBasemap(storage: BasemapStorage | undefined, vectorAvailable: boolean): BasemapKind {
-  try { return vectorAvailable && storage?.getItem(basemapStorageKey) === 'vector' ? 'vector' : 'imagery' }
+export function readBasemap(storage: BasemapStorage | undefined, vectorAvailable: boolean, reliefAvailable = false, localMapsAvailable = false): BasemapKind {
+  try {
+    const saved = storage?.getItem(basemapStorageKey)
+    if (localMapsAvailable && localMap(saved)) return saved
+    if (vectorAvailable && (saved === 'vector' || (reliefAvailable && saved === 'relief'))) return saved
+    return 'imagery'
+  }
   catch { return 'imagery' }
 }
 
