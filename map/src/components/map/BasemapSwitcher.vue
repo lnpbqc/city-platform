@@ -1,33 +1,51 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { MapController } from '../../map/mapController'
-import { readBasemap, saveBasemap, readAnnotations, saveAnnotations, type BasemapKind } from '../../map/basemapSetting'
+import { localMap, readBasemap, saveBasemap, readAnnotations, saveAnnotations, type BasemapKind } from '../../map/basemapSetting'
 
 const props = withDefaults(defineProps<{
   controller?: Pick<MapController, 'setBasemap'>
   vectorAvailable: boolean
+  relief?: boolean
+  localMaps?: boolean
+  gridMetres?: number
+  storagePrefix?: string
   docked?: boolean
   persist?: boolean
 }>(), { persist: true })
+const emit = defineEmits<{ changed: [kind: BasemapKind] }>()
 const root = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
 const expanded = ref(false)
 const isExpanded = computed(() => props.docked || expanded.value)
 const selected = ref<BasemapKind>('imagery')
 const busy = ref<BasemapKind | null>(null)
-const options = [{ kind: 'imagery', label: '影像' }, { kind: 'vector', label: '矢量' }] as const
-const annotations = ref({ imagery: readAnnotations(storage(), 'imagery'), vector: readAnnotations(storage(), 'vector') })
+const styles = [{ kind: 'imagery', label: '影像' }, { kind: 'vector', label: '矢量' }, { kind: 'relief', label: '地形晕渲' }, { kind: 'dem', label: '高程分布' }, { kind: 'rain', label: '降雨分布' }, { kind: 'slope', label: '坡度分布' }] as const
+const options = computed(() => styles.filter(({kind}) =>
+  (kind !== 'relief' || props.relief) && (!localMap(kind) || props.localMaps)))
+function needsKey(kind: BasemapKind) {
+  return (kind === 'vector' || kind === 'relief') && !props.vectorAvailable
+}
+const annotations = ref({ dem: false, rain: false, slope: false, imagery: readAnnotations(storage(), 'imagery'), vector: readAnnotations(storage(), 'vector'), relief: readAnnotations(storage(), 'relief') })
 let revision = 0
 function storage() {
-  try { return window.localStorage } catch { return undefined }
+  try {
+    const store = window.localStorage
+    const prefix = props.storagePrefix ?? ''
+    return {
+      getItem: (key: string) => store.getItem(prefix + key),
+      setItem: (key: string, value: string) => store.setItem(prefix + key, value),
+    }
+  } catch { return undefined }
 }
 async function choose(kind: BasemapKind, labels = annotations.value[kind]) {
-  if (!props.controller || kind === 'vector' && !props.vectorAvailable) return
+  if (!props.controller || needsKey(kind) || (localMap(kind) && !props.localMaps)) return
   const request = ++revision
   busy.value = kind
   try {
     if (await props.controller.setBasemap(kind, { annotations: props.vectorAvailable && labels }) && request === revision) {
       selected.value = kind
+      emit('changed', kind)
       annotations.value[kind] = labels
       if (props.persist) {
         saveBasemap(storage(), kind)
@@ -50,9 +68,12 @@ async function changeAnnotations(kind: BasemapKind, event: Event) {
   input.checked = annotations.value[kind]
 }
 watch(() => props.controller, value => {
-  const kind = readBasemap(storage(), props.vectorAvailable)
-  if (value && (kind === 'vector' || props.vectorAvailable && annotations.value.imagery)) void choose(kind)
+  const kind = readBasemap(storage(), props.vectorAvailable, props.relief, props.localMaps)
+  if (value && (kind !== 'imagery' || props.vectorAvailable && annotations.value.imagery)) void choose(kind)
 }, { immediate: true })
+watch(() => props.localMaps, enabled => {
+  if (!enabled && (localMap(selected.value) || localMap(busy.value))) void choose('imagery')
+})
 function outside(event: PointerEvent) {
   if (!root.value?.contains(event.target as Node)) expanded.value = false
 }
@@ -77,25 +98,26 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="basemap-switcher" :class="{ expanded: isExpanded, docked }" role="group" aria-label="底图切换"
+  <div ref="root" class="basemap-switcher" :class="{ expanded: isExpanded, docked, triple: relief || localMaps, six: localMaps }" role="group" aria-label="底图切换"
     :aria-busy="!!busy" @mouseenter="expanded = true" @mouseleave="expanded = false"
     @keydown="keydown" @focusout="focusout">
-    <button v-if="!docked" ref="trigger" class="stack-trigger" :aria-label="`展开底图选择，当前${selected === 'imagery' ? '影像' : '矢量'}`"
+    <button v-if="!docked" ref="trigger" class="stack-trigger" :aria-label="`展开底图选择，当前${options.find(o => o.kind === selected)?.label}`"
       :aria-expanded="isExpanded" :aria-hidden="isExpanded" :tabindex="isExpanded ? -1 : 0" @click="open"></button>
     <div v-for="option in options" :key="option.kind" class="basemap-card"
       :class="{ selected: selected === option.kind, behind: selected !== option.kind }">
     <button class="basemap-select"
-      :data-basemap="option.kind" :aria-label="`选择${option.label}底图${option.kind === 'vector' && !vectorAvailable ? '，需配置地图服务' : ''}`"
+      :data-basemap="option.kind" :aria-label="`选择${option.label}底图${needsKey(option.kind) ? '，需配置地图服务' : ''}`"
       :aria-pressed="selected === option.kind" :tabindex="isExpanded ? 0 : -1"
-      :disabled="!controller || option.kind === 'vector' && !vectorAvailable"
-      :title="option.kind === 'vector' && !vectorAvailable ? '需配置天地图 Key 后使用' : `${option.label}底图`"
+      :disabled="!controller || needsKey(option.kind)"
+      :title="needsKey(option.kind) ? '需配置天地图 Key 后使用' : `${option.label}底图`"
       @click="choose(option.kind)">
       <span class="thumbnail" :class="option.kind" aria-hidden="true"><i></i></span>
       <span class="caption">{{ option.label }}<span v-if="selected === option.kind" aria-hidden="true">✓</span></span>
       <span v-if="busy === option.kind" class="availability" role="status">正在切换…</span>
-      <span v-else-if="option.kind === 'vector' && !vectorAvailable" class="availability">需配置地图服务</span>
+      <span v-else-if="needsKey(option.kind)" class="availability">需配置地图服务</span>
     </button>
-    <label class="annotation-option" :title="vectorAvailable ? '显示道路名、地名，单独消耗天地图注记额度' : '需配置天地图 Key 后使用注记'">
+    <span v-if="localMap(option.kind)" class="annotation-option dem-info">{{ option.kind === 'rain' ? (gridMetres === 20 ? '6 小时累计' : '历史雨量') : (gridMetres ?? 5) + ' 米网格' }}</span>
+    <label v-else class="annotation-option" :title="vectorAvailable ? '显示道路名、地名，单独消耗天地图注记额度' : '需配置天地图 Key 后使用注记'">
       <input type="checkbox" :aria-label="`${option.label}显示注记`" :checked="annotations[option.kind]"
         :disabled="!controller || !vectorAvailable" :tabindex="isExpanded ? 0 : -1"
         @change="changeAnnotations(option.kind, $event)" />显示注记
@@ -115,6 +137,19 @@ onBeforeUnmount(() => {
 .basemap-card.selected { z-index: 2; border-color: var(--blue); }
 .basemap-card.behind { z-index: 1; transform: translate(-7px, -6px); }
 .expanded .basemap-card.behind { transform: translateX(-104px); }
+.triple.expanded { width: min(304px, 100% - 16px); display: flex; align-items: flex-end; gap: 6px; }
+.triple.expanded .basemap-card { position: relative; transform: none; flex: 1; min-width: 0; }
+.thumbnail.relief { background: radial-gradient(ellipse at 25% 100%, #97bea0 15%, #dce6bc 34%, #f1e2b3 44%, #caa477 52%, #ece0bc 62%, #a9c9ad 84%); }
+.thumbnail.rain { background: radial-gradient(ellipse at 68% 5%, #192965, #2481c4 32%, #9cddf4 62%, #e1f5fe); }
+.thumbnail.slope { background: repeating-linear-gradient(132deg, #fff 0%, #ffded3 14%, #ffab95 25%, #ee462f 30%, #ffded3 38%, #fff 51%); }
+.thumbnail.slope i, .thumbnail.rain i, .thumbnail.relief i, .thumbnail.dem i { display: none; }
+.thumbnail.dem { background: radial-gradient(ellipse at 38% 25%, #c71931, #fdae61 14%, #ffffbf 25%, #a6d96a 39%, #00864b 72%); }
+.dem-info { cursor: default; }
+.six.expanded { width: min(610px, 100% - 16px); }
+@media (max-width: 1020px) {
+  .six.expanded { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); width: min(300px, 100% - 16px); height: 206px; }
+}
+
 .basemap-card:focus-within { outline: 2px solid var(--blue); outline-offset: 3px; }
 .stack-trigger:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 .basemap-select:disabled { cursor: not-allowed; }
