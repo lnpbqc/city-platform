@@ -33,8 +33,8 @@ import type { LayerRecord, MapLayer, Selection, ObjectRecord } from '../layers/t
 import { editablePoi } from '../map/poi'
 import type { SceneRecord } from '../workspace/sceneTypes'
 import type { CameraState } from '../map/mapNavigation'
-import type { WorkspaceAddress, WorkspaceCapture } from '../router/workspaceState'
-import { captureLayers, prepareSceneLayers } from '../workspace/sceneLayers'
+import type { WorkspaceAddress } from '../router/workspaceState'
+import { prepareSceneLayers } from '../workspace/sceneLayers'
 import { isEstimatedBuildingLayer, moveTarget, orderedLayers } from '../layers/layerTree'
 import type { CampusKey } from '../map/campuses'
 import { readMapView, saveMapView, type NavigationReading } from '../map/mapNavigation'
@@ -698,15 +698,6 @@ async function restoreWorkspace(scene: SceneRecord | null, address: WorkspaceAdd
   temporal.paint()
   controller.resume()
 }
-function captureWorkspace(): WorkspaceCapture {
-  if (!controller) throw new Error('地图尚未就绪')
-  const camera = controller.getCamera()
-  const current_time = time.value || null
-  return { page: 'map', camera, time: current_time, resolution: resolution.value, run_id: null,
-    scene: { name: sceneRecord.value?.name ?? '地图画面', camera, current_time, run_id: null,
-      layers: captureLayers(viewLayers.value.filter(layer => layer.map_attached ?? layer.attached)), network: null, origin: null, destination: null,
-      blocked_edges: [], params: { mode: 'car' }, seed: 0 } }
-}
 watch(() => props.recovery, async () => {
   await Promise.all(viewLayers.value.filter(layer => layer.attached && layer.status === 'error').map(async layer => {
     const visible = layer.visible
@@ -726,8 +717,8 @@ function captureView() {
   if (!controller) throw new Error('地图尚未就绪')
   return { camera: controller.getCamera(), region: selectedRegion.value }
 }
-defineExpose({ captureView, home, clearScene, restoreWorkspace, captureWorkspace, cancelRestore, blockedTilesAsset, showTaskLayers, showBuildingLayers,
-  isReady: () => !!controller, canCapture: () => !!controller && !blockedTilesAsset.value })
+defineExpose({ captureView, home, clearScene, restoreWorkspace, cancelRestore, blockedTilesAsset, showTaskLayers, showBuildingLayers,
+  isReady: () => !!controller })
 </script>
 
 <template>

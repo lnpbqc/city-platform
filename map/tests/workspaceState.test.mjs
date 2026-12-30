@@ -1,14 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mapViewURL, readWorkspaceAddress, workspaceURL } from '../src/router/workspaceState.ts'
+import { readWorkspaceAddress, workspaceURL } from '../src/router/workspaceState.ts'
 import { getScene } from '../src/api/api.ts'
 
 const camera = { longitude: 113.364, latitude: 23.043, height: 1400, heading: 0.4, pitch: -1.4, roll: 0.1, scene_mode: '3d' }
-test('map view links replace snapshot parameters with just camera and region', () => {
-  const url = new URL(mapViewURL({ camera, region: { id: 'demo-university-town' } },
-    'http://localhost:5173/?custom=keep&scene=old&v=2&run=old&t=old&resolution=day&compare_t=old&compare_resolution=day#/simulation'))
-  assert.deepEqual([...url.searchParams.keys()], ['custom', 'camera', 'region'])
-  assert.equal(url.hash, '#/map')
+function savedViewLink() {
+  const url = new URL('http://localhost:5173/?region=demo-university-town#/map')
+  url.searchParams.set('camera', JSON.stringify(camera))
+  return url
+}
+
+test('existing map view links still restore camera and region', () => {
+  const url = savedViewLink()
   assert.deepEqual(readWorkspaceAddress(url), { page: 'map', region_id: 'demo-university-town', camera,
     scene_id: undefined, scene_version: undefined, run_id: undefined, time: undefined, resolution: 'hour' })
   url.searchParams.set('scene', 'mixed')
@@ -35,7 +38,7 @@ test('legacy comparison links and bookmark state retain only the primary map', (
   url.searchParams.append('compare_t', 'obsolete')
   url.searchParams.set('compare_resolution', 'obsolete')
   assert.deepEqual(readWorkspaceAddress(url), { ...state, run_id: undefined })
-  const viewLink = new URL(mapViewURL({ camera, region: { id: 'demo-university-town' } }, url.href))
+  const viewLink = savedViewLink()
   viewLink.searchParams.set('compare_resolution', 'obsolete')
   assert.equal(readWorkspaceAddress(viewLink).region_id, 'demo-university-town')
 })

@@ -1,9 +1,8 @@
 import { v4 as randomUUID } from 'uuid'
 import { ApiError } from '../api/api.ts'
 import { publishApiEvent } from '../api/apiEvents.ts'
-import { validCamera, type CameraState, type MapView } from '../map/mapNavigation.ts'
+import { validCamera, type CameraState } from '../map/mapNavigation.ts'
 import { localTime } from '../temporal/temporal.ts'
-import type { SceneInput } from '../workspace/sceneTypes'
 import type { TimeResolution } from '../temporal/temporalTypes'
 
 export interface WorkspaceState {
@@ -15,7 +14,6 @@ export interface WorkspaceState {
   resolution: TimeResolution
   camera: CameraState
 }
-export interface WorkspaceCapture extends Omit<WorkspaceState, 'scene_id' | 'scene_version'> { scene: SceneInput }
 export interface WorkspaceAddress {
   page: WorkspaceState['page']
   scene_id?: string
@@ -82,14 +80,5 @@ export function workspaceURL(state: WorkspaceState, base = window.location.href)
   url.searchParams.set('resolution', state.resolution)
   url.searchParams.set('camera', JSON.stringify(state.camera))
   url.hash = `/${state.page}`
-  return url.href
-}
-
-export function mapViewURL(view: MapView, base = window.location.href) {
-  const url = new URL(base)
-  for (const key of workspaceParams) url.searchParams.delete(key)
-  url.searchParams.set('camera', JSON.stringify(view.camera))
-  url.searchParams.set('region', view.region.id)
-  url.hash = '/map'
   return url.href
 }

@@ -2,7 +2,7 @@ import { v4 as randomUUID } from 'uuid'
 import type { AssetDetail, AssetRecord, AssetQuery, AssetRegisterInput, AssetVersionRecord, Page, StatsOverview, UploadLimits, LayerInput, LayerRecord, LayerCatalogRecord, LayerMapState, Bookmark, BookmarkInput, ObjectRecord, ObjectQuery, GeometryDocument } from '../layers/types'
 import type { CampusKey } from '../map/campuses'
 import type { DisplayRegion, DisplayRegionView } from '../map/displayRegions'
-import type { SceneInput, SceneRecord } from '../workspace/sceneTypes'
+import type { SceneRecord } from '../workspace/sceneTypes'
 import type { TemporalContext, TimeLayerQuery, TimeSeriesQuery, TimeSeriesRecord } from '../temporal/temporalTypes'
 import { publishApiEvent } from './apiEvents.ts'
 import type { MapLayerReference, MapViewportResult, NearbyPoi, NearbyPointKind, ObjectSummary, TilesGroundAnchor } from '../layers/types'
@@ -246,12 +246,6 @@ export const getScenes = (query: { page?: number; page_size?: number; q?: string
   request<Page<SceneRecord>>(`/api/scenes?page=${encodeURIComponent(query.page ?? 1)}&page_size=${encodeURIComponent(query.page_size ?? 20)}${query.q ? `&q=${encodeURIComponent(query.q)}` : ''}`, { signal })
 export const getScene = (id: string, signal?: AbortSignal, version?: number) =>
   request<SceneRecord>(`/api/scenes/${encodeURIComponent(id)}${version === undefined ? '' : `?version=${encodeURIComponent(version)}`}`, { signal })
-export const saveScene = (body: SceneInput, id?: string, version?: number, signal?: AbortSignal) =>
-  request<SceneRecord>(id ? `/api/scenes/${encodeURIComponent(id)}` : '/api/scenes', {
-    method: id ? 'PUT' : 'POST',
-    headers: { 'Content-Type': 'application/json', ...(id ? { 'If-Match': `"${version}"` } : {}) },
-    body: JSON.stringify(body), signal,
-  })
 export const deleteScene = (id: string, version: number, signal?: AbortSignal) =>
   request<void>(`/api/scenes/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { 'If-Match': `"${version}"` }, signal })
 export const getLayerTimes = (id: string, query: TimeLayerQuery = {}, signal?: AbortSignal) => {

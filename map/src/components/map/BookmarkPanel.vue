@@ -48,7 +48,7 @@ async function load() {
   clearError()
   try {
     const records = await getBookmarks()
-    if (alive) bookmarks.value = records.filter(item => item.kind !== 'scene')
+    if (alive) bookmarks.value = records
   } catch (cause) {
     if (alive) fail(cause, load)
   } finally {

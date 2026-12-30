@@ -13,12 +13,11 @@ import LayerDialog from './components/layers/LayerDialog.vue'
 import LayerChooser from './components/layers/LayerChooser.vue'
 import HelpPanel from './components/common/HelpPanel.vue'
 import WorkspaceFeedback from './components/common/WorkspaceFeedback.vue'
-import WorkspaceBookmarks from './components/common/WorkspaceBookmarks.vue'
 import RequestDiagnostics from './components/common/RequestDiagnostics.vue'
 import { useConnection } from './composables/useConnection'
-import { getScene, saveScene } from './api/api'
+import { getScene } from './api/api'
 import type { SceneRecord } from './workspace/sceneTypes'
-import { mapViewURL, readWorkspaceAddress, workspaceError, workspaceParams, workspaceURL, type WorkspaceAddress, type WorkspaceCapture, type WorkspaceState } from './router/workspaceState'
+import { readWorkspaceAddress, workspaceError, workspaceParams, workspaceURL, type WorkspaceAddress, type WorkspaceState } from './router/workspaceState'
 import { useLayerCatalog } from './composables/useLayerCatalog'
 import { isFloodRoute, isOemRoute, isBuildingsRoute, isDrainageRoute, readWorkspacePage, type WorkspacePage } from './router/workspaceRoute'
 import type { CameraState, MapView } from './map/mapNavigation'
@@ -45,10 +44,8 @@ const oemActive = ref(isOemRoute(window.location.hash))
 const floodActive = ref(isFloodRoute(window.location.hash))
 const simulationVisited = ref(oemActive.value)
 interface WorkspaceView {
-  captureWorkspace: () => WorkspaceCapture
   restoreWorkspace: (scene: SceneRecord | null, address: WorkspaceAddress) => Promise<void>
   isReady: () => boolean
-  canCapture?: () => boolean
   cancelRestore: () => void
 }
 const mapView = ref<WorkspaceView & { home: () => void; clearScene: () => void; captureView: () => MapView; blockedTilesAsset?: string; showTaskLayers: (id: string) => void; showBuildingLayers: () => void }>()
@@ -70,11 +67,8 @@ const statsRevision = ref(0)
 const mapSceneActive = ref(false)
 const restoring = ref(false)
 const restoreError = ref('')
-const sharedState = ref<WorkspaceState | null>(null)
 let restoreVersion = 0
 let restoreAbort: AbortController | undefined
-let capturePromise: Promise<WorkspaceState> | undefined
-let snapshotSignature = ''
 const showDialog = ref(false)
 const showChooser = ref(false)
 const showHelp = ref(false)
@@ -144,8 +138,6 @@ function synchronizePage() {
 function navigate(value: WorkspacePage) {
   cancelAddressRestore()
   restoreError.value = ''
-  sharedState.value = null
-  snapshotSignature = ''
   const url = new URL(window.location.href)
   for (const key of workspaceParams) url.searchParams.delete(key)
   url.hash = `/${value}`
@@ -162,7 +154,6 @@ function addressChanged() {
     const address = readWorkspaceAddress(new URL(window.location.href))
     if (address) void restoreAddress(address)
     else {
-      sharedState.value = null
       synchronizePage()
       if (page.value === 'map' && mapSceneActive.value) void leaveMapScene()
     }
@@ -252,11 +243,6 @@ function cancelAddressRestore() {
   restoring.value = false
 }
 function activeView() { return page.value === 'map' ? mapView.value : undefined }
-const canCapture = computed(() => {
-  void readyRevision.value
-  const view = activeView()
-  return !restoring.value && backend.value === 'online' && !!view && (view.canCapture?.() ?? view.isReady())
-})
 function waitForWorkspace(signal: AbortSignal): Promise<WorkspaceView> {
   return new Promise((resolve, reject) => {
     const stop = watch([page, backend, mapView, readyRevision], check)
@@ -282,7 +268,7 @@ async function restoreAddress(address: WorkspaceAddress) {
   if (address.page === 'map') mapVisited.value = true
   else simulationVisited.value = true
   try {
-    if (address.page === 'simulation') throw workspaceError('原路网仿真已移除，请从仿真推演入口打开遥感解译专题')
+    if (address.page === 'simulation') throw workspaceError('原路网仿真已移除，请从「智能分析与仿真」打开遥感解译专题')
     const scene = address.scene_id ? await getScene(address.scene_id, signal, address.scene_version) : null
     if (scene && address.run_id && scene.run_id !== address.run_id) throw workspaceError('链接的运行 ID 与场景保存的运行不一致')
     if (signal.aborted || version !== restoreVersion) return
@@ -292,64 +278,21 @@ async function restoreAddress(address: WorkspaceAddress) {
       await controllerReady()
     }
     await view.restoreWorkspace(scene, address)
-    if (signal.aborted || version !== restoreVersion) return
-    if (scene) {
-      const capture = view.captureWorkspace()
-      const { scene: input, ...state } = capture
-      sharedState.value = { ...state, scene_id: scene.id, scene_version: scene.version }
-      snapshotSignature = signature(input)
-    }
   } catch (cause) {
     if (version === restoreVersion && !(cause instanceof Error && cause.name === 'AbortError')) { restoreError.value = cause instanceof Error ? cause.message : '完整画面恢复失败' }
   } finally { if (version === restoreVersion) restoring.value = false }
 }
-function signature(scene: WorkspaceCapture['scene']) {
-  const { camera: _camera, current_time: _time, ...rest } = scene
-  return JSON.stringify(rest)
-}
-async function createSnapshot(): Promise<WorkspaceState> {
-  if (capturePromise) await capturePromise
-  const view = activeView()
-  if (!view?.isReady() || restoring.value || page.value === 'data') throw workspaceError('当前工作区尚未就绪')
-  const capture = view.captureWorkspace()
-  const version = restoreVersion
-  const requestedPage = page.value
-  capturePromise = (async () => {
-    const { scene, ...state } = capture
-    const key = signature(scene)
-    const saved = sharedState.value?.page === capture.page && snapshotSignature === key
-      ? { id: sharedState.value.scene_id, version: sharedState.value.scene_version }
-      : await saveScene(scene)
-    const complete = { ...state, scene_id: saved.id, scene_version: saved.version }
-    if (version === restoreVersion && page.value === requestedPage) {
-      sharedState.value = complete
-      snapshotSignature = key
-      restoreError.value = ''
-    }
-    return complete
-  })()
-  try { return await capturePromise } finally { capturePromise = undefined }
-}
-async function copyWorkspaceLink() {
-  if (page.value === 'map' && mapView.value?.isReady() && !restoring.value)
-    return mapViewURL(mapView.value.captureView())
-  return workspaceURL(await createSnapshot())
-}
 function openManagedScene(scene: SceneRecord) {
-  void openBookmark({ page: 'map', scene_id: scene.id,
+  const state: WorkspaceState = { page: 'map', scene_id: scene.id,
     scene_version: scene.version, run_id: scene.run_id, camera: scene.camera, time: scene.current_time,
-    resolution: 'hour' })
-}
-async function openBookmark(state: WorkspaceState) {
+    resolution: 'hour' }
   window.history.pushState(null, '', workspaceURL(state))
-  await restoreAddress({ ...state, run_id: state.run_id ?? undefined, time: state.time ?? undefined })
+  void restoreAddress({ ...state, run_id: state.run_id ?? undefined, time: state.time ?? undefined })
 }
 async function leaveMapScene() {
   cancelAddressRestore()
   mapView.value?.clearScene()
   restoreError.value = ''
-  sharedState.value = null
-  snapshotSignature = ''
   const url = new URL(window.location.href)
   for (const key of workspaceParams) url.searchParams.delete(key)
   window.history.replaceState(null, '', url)
@@ -427,7 +370,9 @@ addressChanged()
       @navigate="navigate"
       @home="brandHome"
       @help="showHelp = !showHelp"
-    ><template #tools><WorkspaceBookmarks :enabled="canCapture" :capture="createSnapshot" :copy-link="copyWorkspaceLink" :map="page === 'map'" @open="openBookmark" /><RequestDiagnostics :error="requestError" /></template></WorkspaceHeader>
+    >
+      <template #tools><RequestDiagnostics :error="requestError" /></template>
+    </WorkspaceHeader>
     <div v-if="connectionStatus === 'retrying'" class="connection-banner panel" role="status" aria-label="服务连接状态"><span>连接中断，正在重试<span v-if="retryIn"> · {{ retryIn }} 秒后再次检查</span></span><button @click="retryConnection">立即重连</button></div>
     <div v-if="restoring || restoreError" class="restore-feedback panel" :role="restoreError ? 'alert' : 'status'"><span>{{ restoring ? '正在恢复完整画面…' : restoreError }}</span><button v-if="restoreError" @click="restoreError = ''">关闭</button></div>
     <div v-if="restoring" class="restore-shield" aria-hidden="true" />

@@ -14,7 +14,7 @@ const javascript = ts.transpileModule(descriptor.scriptSetup.content.replaceAll(
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
 const create = new Function('require', 'defineProps', 'defineEmits', 'defineExpose', 'exports', 'window', 'document', `${javascript}
-  return { onMapSelection, inspectedSelection, onMapReady, clearObjectSelection, beginDraw, drawing, objectsOpen, toggleObjects, onNavigation, toggleMode, cameraMoving, shownWeather, restoreWorkspace, captureWorkspace, clearScene, changeLayer, setOpacity, viewLayers, timeAxis, timeAxisHeight, queryNearby, selectNearby, nearbyOpen, nearbyItems, nearbyLoading, nearbyUnavailable, nearbyError, captureDisplayView, openDisplayRegion, home,
+  return { onMapSelection, inspectedSelection, onMapReady, clearObjectSelection, beginDraw, drawing, objectsOpen, toggleObjects, onNavigation, toggleMode, cameraMoving, shownWeather, restoreWorkspace, time, resolution, clearScene, changeLayer, setOpacity, viewLayers, timeAxis, timeAxisHeight, queryNearby, selectNearby, nearbyOpen, nearbyItems, nearbyLoading, nearbyUnavailable, nearbyError, captureDisplayView, openDisplayRegion, home,
     startCalibration, changeCalibration, pickCalibrationPivot, publishCalibration, cancelCalibration, blockedTilesAsset, calibrationError, calibrationMatrix,
     viewportWidth, sidebar, sidebarVisible, rightPaneVisible, openLayers, closeObjects, regionOpen, workspace, nearbyKinds }
 `)
@@ -71,7 +71,6 @@ function setup(options = {}) {
     if (name === '../map/poi') return poi
     if (name === '../map/basemapSetting') return { vectorBasemapConfigured: () => false }
     if (name === '../workspace/sceneLayers') return {
-      captureLayers: layers => layers.map(layer => ({ layer_id: layer.id, asset: { asset_id: layer.asset_id, version: layer.asset_version }, map_attached: layer.attached, map_visible: layer.visible, map_opacity: layer.opacity })),
       prepareSceneLayers: options.prepare ?? (async states => states.map(state => ({ id: state.layer_id, asset_id: state.asset.asset_id, asset_version: state.asset.version, map_attached: state.map_attached, visible: state.map_visible, opacity: state.map_opacity, order: state.order, attached: false }))),
     }
     if (name === '../layers/layerTree') return {}
@@ -499,18 +498,16 @@ test('restored map layers edit independently and exiting releases their resource
   assert.equal(local.asset_id, 'snapshot')
   assert.equal(local.visible, false)
   assert.equal(local.opacity, 0.35)
-  const captured = ctx.panel.captureWorkspace()
-  assert.equal(captured.time, address.time)
-  assert.equal(captured.resolution, address.resolution)
-  assert.deepEqual(captured.camera, fixedScene('snapshot').camera)
-  assert.equal(Object.hasOwn(captured, 'comparison'), false)
+  assert.equal(ctx.panel.time.value, address.time)
+  assert.equal(ctx.panel.resolution.value, address.resolution)
+  assert.deepEqual(ctx.controller.camera, fixedScene('snapshot').camera)
   ctx.panel.changeLayer(local, 'toggle')
   ctx.panel.setOpacity(local, 0.6)
   assert.equal(ctx.props.layers[0].visible, true)
   assert.equal(ctx.props.layers[0].opacity, 0.8)
   assert.equal(ctx.props.layers[0].map_attached, true)
   assert.equal(ctx.events.some(event => ['toggle', 'opacity'].includes(event[0])), false)
-  assert.equal(ctx.panel.captureWorkspace().scene.layers[0].map_opacity, 0.6)
+  assert.equal(local.opacity, 0.6)
   ctx.panel.clearScene()
   assert.ok(ctx.controller.removed.includes('fixed'))
   assert.equal(ctx.panel.viewLayers.value, ctx.props.layers)
