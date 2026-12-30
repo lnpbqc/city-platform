@@ -25,9 +25,9 @@ from datetime import datetime
 from pathlib import Path
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import MetaData, Table
+from sqlalchemy import MetaData, Table, select
 from app.database import STORAGE_DIR, SessionLocal, engine
-from app.models import Asset, AssetVersion, Bookmark, NetworkVersion, Scene, Run
+from app.models import NetworkVersion, Scene
 config = Config('alembic.ini')
 command.upgrade(config, '0026_oem')
 with SessionLocal() as session:
@@ -35,9 +35,12 @@ with SessionLocal() as session:
     session.flush()
     now = datetime.now()
     session.add_all([Scene(id='map', version=1, created_at=now, updated_at=now, document={'name': 'keep', 'network': None, 'run_id': None}),
-        Scene(id='old', version=1, created_at=now, updated_at=now, network_id='legacy', network_version='1', document={'name': 'remove', 'run_id': None}),
-        Bookmark(id='keep', name='map', kind='scene', state={'page': 'map', 'scene_id': 'map'}),
-        Bookmark(id='remove', name='old', kind='scene', state={'page': 'simulation', 'scene_id': 'old'})])
+        Scene(id='old', version=1, created_at=now, updated_at=now, network_id='legacy', network_version='1', document={'name': 'remove', 'run_id': None})])
+    bookmarks = Table('bookmarks', MetaData(), autoload_with=engine)
+    session.execute(bookmarks.insert(), [
+        {'id': 'keep', 'name': 'map', 'kind': 'scene', 'state': {'page': 'map', 'scene_id': 'map'}, 'created_at': now},
+        {'id': 'remove', 'name': 'old', 'kind': 'scene', 'state': {'page': 'simulation', 'scene_id': 'old'}, 'created_at': now},
+    ])
     assets = Table('assets', MetaData(), autoload_with=engine)
     session.execute(assets.insert().values(id='road', type='geojson', name='ordinary road', source_kind='upload',
         byte_size=0, file_count=0, discovered_at=now, status='active', error=''))
@@ -54,18 +57,16 @@ with SessionLocal() as session:
     session.commit()
 (STORAGE_DIR/'runs').mkdir()
 (STORAGE_DIR/'runs'/'old.json').write_text('{}')
-command.upgrade(config, 'head')
+command.upgrade(config, '0027_retire_routing')
 with SessionLocal() as session:
     assert session.get(Scene, 'map') is not None
     assert session.get(Scene, 'old') is None
-    assert session.get(Asset, 'road') is not None
-    assert session.get(Bookmark, 'keep') is not None
-    assert session.get(Bookmark, 'remove') is None
+    assert session.scalars(select(bookmarks.c.id)).all() == ['keep']
     assert session.query(NetworkVersion).count() == 0
-    assert session.get(Asset, 'user-network') is not None
-    assert session.get(AssetVersion, ('user-network', '1.0.0')) is not None
-    assert session.get(Asset, 'builtin') is None
-    assert session.get(Asset, 'computed') is None
+    candidate_ids = ('road', 'user-network', 'builtin', 'computed')
+    assert session.scalars(select(assets.c.id).where(assets.c.id.in_(candidate_ids))
+        .order_by(assets.c.id)).all() == ['road', 'user-network']
+    assert session.scalar(select(versions.c.version).where(versions.c.asset_id == 'user-network')) == '1.0.0'
 assert not list((STORAGE_DIR/'backups').glob('retire-routing-*'))
 assert not (STORAGE_DIR/'runs').exists()
 assert not (STORAGE_DIR/'files'/'builtin').exists()

@@ -12,7 +12,6 @@ import {
   Color,
   GeoJsonDataSource,
   Cesium3DTileset,
-  Cesium3DTileStyle,
   Resource as CesiumResource,
   ColorMaterialProperty,
   PolylineOutlineMaterialProperty,
@@ -68,6 +67,8 @@ import { markerEyeOffset, circleMarkerImage } from './markerDepth.ts'
 import { poiCategory, poiIcon, poiName, pointStyle, roadLevel, roadDisplayLevel } from './poi.ts'
 import { layoutPois, type PoiPlacement } from './poiLayout.ts'
 import { calibrationFrame, calibrationMatrix } from './tilesCalibration.ts'
+import { applyTilesAppearance, clearBrightnessShader, savedBrightness } from './tilesBrightness.ts'
+import type { TilesCalibrationChanges } from '../api/api.ts'
 import type { TilesCalibrationOffsets } from './tilesCalibrationTypes.ts'
 import type { DrainageOverlay } from '../drainage/mapOverlay.ts'
 import { heatmapCanvas, type HeightHeatmap } from './heightHeatmap.ts'
@@ -109,6 +110,20 @@ export interface MapPoint {
   latitude: number
 }
 
+export interface UrbanGridHover {
+  gridId: string
+  prediction: number | null
+  reference: number | null
+  error: number | null
+  x: number
+  y: number
+}
+
+export interface UrbanGridSelection {
+  gridId: string
+  geometry: GeoJSON.Geometry
+}
+
 type CalibrationCallbacks = {
   moved: (east: number, north: number) => void
   invalidated: () => void
@@ -118,6 +133,7 @@ type CalibrationCallbacks = {
 type TilesCalibration = {
   layer: MapLayer
   tileset: Cesium3DTileset
+  brightness: number
   baseline: Matrix4
   coordinates: ReturnType<typeof calibrationFrame>
   marker: Entity
@@ -252,6 +268,11 @@ export function createMapController(
   if (labelContext) labelContext.font = '12px sans-serif'
   let pointer: NavigationReading['pointer'] = null
   let pointerPosition: Cartesian2 | undefined
+  let urbanHoverHandler: ((value: UrbanGridHover | null) => void) | null = null
+  let urbanHoverActive = false
+  let urbanSelection: UrbanGridSelection | null = null
+  let urbanSelectionCanvas: HTMLCanvasElement | undefined
+  let urbanSelectionRenderRemover: (() => void) | undefined
   let navigationInsets: NavigationInsets = {}
   let homeRegion: RegionTarget | undefined
   let homeResource: Resource | undefined
@@ -341,7 +362,9 @@ export function createMapController(
     const feature = pick.feature
     if (!feature || Color.equals(feature.target.color, feature.tint)) return
     feature.original = Color.clone(feature.target.color)
-    feature.target.color = Color.fromCssColorString('#f59e0b').withAlpha(pick.layer.opacity)
+    const tileset = entries.get(pick.layer)?.resource
+    const shaderAppliesOpacity = tileset instanceof Cesium3DTileset && tileset.customShader
+    feature.target.color = Color.fromCssColorString('#f59e0b').withAlpha(shaderAppliesOpacity ? 1 : pick.layer.opacity)
     // Cesium stores feature colors as bytes, so compare against the color it actually applied.
     feature.tint = Color.clone(feature.target.color)
   }
@@ -964,7 +987,47 @@ export function createMapController(
   }
 
   function north() { setCamera({ ...getCamera(), heading: 0, roll: 0 }) }
-  function clearPointer() { pointerPosition = undefined; navigation() }
+  function clearPointer() {
+    pointerPosition = undefined
+    navigation()
+    if (urbanHoverActive) {
+      urbanHoverActive = false
+      urbanHoverHandler?.(null)
+    }
+  }
+
+  function updateUrbanHover(position: Cartesian2) {
+    const callback = urbanHoverHandler
+    if (!callback) return
+    let properties: Record<string, unknown> | undefined
+    for (const picked of viewer.scene.drillPick(position, 8) ?? []) {
+      const entity = picked?.id
+      if (!(entity instanceof Entity)) continue
+      const values = entity.properties?.getValue(viewer.clock.currentTime) as Record<string, unknown> | undefined
+      if (values && values.urban_grid_id !== undefined) {
+        properties = values
+        break
+      }
+    }
+    if (!properties) {
+      if (urbanHoverActive) {
+        urbanHoverActive = false
+        callback(null)
+      }
+      return
+    }
+    const numeric = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null
+    const bounds = viewer.scene.canvas.getBoundingClientRect()
+    urbanHoverActive = true
+    callback({
+      gridId: String(properties.urban_grid_id),
+      prediction: numeric(properties.urban_prediction),
+      reference: numeric(properties.urban_reference),
+      error: numeric(properties.urban_error),
+      x: bounds.left + position.x,
+      y: bounds.top + position.y,
+    })
+  }
   viewer.scene.canvas.addEventListener?.('pointerdown', onPointerDown)
   viewer.scene.canvas.addEventListener?.('wheel', onWheel)
   viewer.scene.canvas.addEventListener?.('mouseleave', clearPointer)
@@ -1290,6 +1353,7 @@ export function createMapController(
         outlineWidth: 3 },
     })
     tilesCalibration = { layer, tileset, baseline, position, marker, callbacks, coordinates: calibrationFrame(pivot),
+      brightness: savedBrightness(tileset),
       offsets: { east: 0, north: 0, up: 0, yaw: 0, pitch: 0, roll: 0 }, terrain: terrainEnabled,
       initialGround: ground, initialGroundHeight: groundHeight, ground, groundHeight }
     viewer.scene.requestRender()
@@ -1308,6 +1372,14 @@ export function createMapController(
       new Cartesian3(offsets.east, offsets.north, offsets.up), new Cartesian3()))
     viewer.scene.requestRender()
     return Matrix4.pack(matrix, [])
+  }
+
+  function updateTilesCalibrationBrightness(percent: number) {
+    const editing = tilesCalibration
+    if (!editing || editing.picking || !Number.isInteger(percent) || percent < 50 || percent > 200) return
+    editing.brightness = percent
+    applyTilesAppearance(editing.tileset, editing.layer.opacity, percent)
+    viewer.scene.requestRender()
   }
 
   function pickTilesCalibrationPivot(kind: 'pivot' | 'ground' = 'pivot') {
@@ -1330,7 +1402,8 @@ export function createMapController(
 
   function hasTilesCalibrationChanges() {
     const editing = tilesCalibration
-    return !!editing && !editing.picking && (calibrationTransformChanged(editing) || calibrationGroundChanged(editing))
+    return !!editing && !editing.picking && (editing.brightness !== savedBrightness(editing.tileset)
+      || calibrationTransformChanged(editing) || calibrationGroundChanged(editing))
   }
 
   function pickCalibrationPoint(editing: TilesCalibration, screen: Cartesian2) {
@@ -1367,9 +1440,13 @@ export function createMapController(
     viewer.scene.requestRender()
   }
 
-  async function prepareTilesCalibration() {
+  async function prepareTilesCalibration(): Promise<TilesCalibrationChanges | null> {
     const editing = tilesCalibration
     if (!editing || editing.picking) return null
+    const brightnessChanged = editing.brightness !== savedBrightness(editing.tileset)
+    if (brightnessChanged && !calibrationTransformChanged(editing) && !calibrationGroundChanged(editing)) {
+      return { brightness_percent: editing.brightness }
+    }
     const preview = Matrix4.clone(editing.tileset.modelMatrix)
     const ground = editing.ground
     const inverse = Matrix4.inverseTransformation(editing.baseline, new Matrix4())
@@ -1405,7 +1482,8 @@ export function createMapController(
       const translation = Matrix4.fromTranslation(Cartesian3.multiplyByScalar(up, delta, up))
       Matrix4.multiply(translation, preview, preview)
     }
-    return { matrix: Matrix4.pack(preview, []), terrain_anchor: { longitude, latitude, height } }
+    return { matrix: Matrix4.pack(preview, []), terrain_anchor: { longitude, latitude, height },
+      ...(brightnessChanged ? { brightness_percent: editing.brightness } : {}) }
   }
 
   function beginCalibrationDrag(screen: Cartesian2) {
@@ -1448,6 +1526,8 @@ export function createMapController(
     stopCalibrationDrag()
     tilesCalibration = undefined
     editing.tileset.modelMatrix = editing.baseline
+    const original = savedBrightness(editing.tileset)
+    if (editing.brightness !== original) applyTilesAppearance(editing.tileset, editing.layer.opacity, original)
     markerOcclusion.invalidate()
     viewer.entities.remove(editing.marker)
     if (alive) viewer.scene.requestRender()
@@ -1552,9 +1632,8 @@ export function createMapController(
     resource.show = layer.visible
     if (resource instanceof Cesium3DTileset) {
       syncTerrainDepth()
-      resource.style = new Cesium3DTileStyle({
-        color: `color('white', ${layer.opacity})`,
-      })
+      const percent = tilesCalibration?.tileset === resource ? tilesCalibration.brightness : savedBrightness(resource)
+      applyTilesAppearance(resource, layer.opacity, percent)
     } else {
       const color = Color.fromCssColorString(layer.color)
       for (const entity of resource.entities.values) {
@@ -1582,7 +1661,7 @@ export function createMapController(
             styleRoad(entity, layer, entries.get(layer)?.styles?.get(entity.id?.split('_')[0] ?? '')?.road_rank)
           else entity.polyline.material = new ColorMaterialProperty(color.withAlpha(layer.opacity))
         }
-        if (entity.polygon) {
+        if (entity.polygon && !layer.id.startsWith('urban-grid-')) {
           const surfaceColor = entity.polygon.extrudedHeight && isEstimatedBuildingLayer(layer)
             ? Color.fromCssColorString('#dce6f3') : color
           entity.polygon.material = new ColorMaterialProperty(
@@ -1661,6 +1740,38 @@ export function createMapController(
 
   async function createGeoResource(layer: MapLayer, entry: Entry, data: unknown, current: () => boolean, attach = true) {
     const styles = new Map((data as { features?: MapViewportFeature[] })?.features?.map(feature => [feature.id, feature.__display]) ?? [])
+    const urbanGrid = layer.id.startsWith('urban-grid-')
+    const rawUrbanFeatures = (data as { features?: Array<{ properties?: Record<string, unknown> }> })?.features ?? []
+    const urbanMode = urbanGrid ? String(rawUrbanFeatures.find(feature => feature.properties?.urban_display_layer)?.properties?.urban_display_layer ?? 'boundary') : 'boundary'
+    const urbanValues = urbanGrid
+      ? rawUrbanFeatures.map(feature => Number(feature.properties?.urban_value)).filter(Number.isFinite)
+      : []
+    const urbanMinimum = urbanValues.length ? Math.min(...urbanValues) : 0
+    const urbanMaximum = urbanValues.length ? Math.max(...urbanValues) : 1
+    const urbanStroke = Color.fromCssColorString('#6686a6').withAlpha(urbanMode === 'boundary' ? 0.72 : 0.58)
+    const urbanBoundaryFill = Color.fromCssColorString('#9bb7d1').withAlpha(0.025)
+    const urbanResultFill = Color.fromCssColorString('#eef2f6').withAlpha(0.78)
+    const errorPalette = {
+      negative: Color.fromCssColorString('#1f5fa8'),
+      negativeMid: Color.fromCssColorString('#7db7dc'),
+      neutral: Color.fromCssColorString('#eef2f6'),
+      positiveMid: Color.fromCssColorString('#f1a36b'),
+      positive: Color.fromCssColorString('#b8321e'),
+    }
+    const urbanResultColor = (value: number) => {
+      const range = Math.max(urbanMaximum - urbanMinimum, 1e-9)
+      let color: Color
+      if (urbanMode === 'error') {
+        const score = Math.max(-1, Math.min(1, value))
+        if (score <= -0.5) color = Color.lerp(errorPalette.negative, errorPalette.negativeMid, (score + 1) / 0.5, new Color())
+        else if (score <= 0) color = Color.lerp(errorPalette.negativeMid, errorPalette.neutral, (score + 0.5) / 0.5, new Color())
+        else if (score <= 0.5) color = Color.lerp(errorPalette.neutral, errorPalette.positiveMid, score / 0.5, new Color())
+        else color = Color.lerp(errorPalette.positiveMid, errorPalette.positive, (score - 0.5) / 0.5, new Color())
+      } else {
+        color = Color.lerp(Color.fromCssColorString('#d9edf4'), Color.fromCssColorString('#2474bd'), Math.max(0, Math.min(1, (value - urbanMinimum) / range)), new Color())
+      }
+      return color.withAlpha(urbanMode === 'error' ? 0.78 : 0.38)
+    }
     if (!entry.viewport && data && typeof data === 'object' && 'features' in data) {
       const summary = { poi: 0, road: 0, point: 0, geometry: 0, empty: 0, normalized: 0 }
       for (const feature of (data as { features: { geometry?: GeometryDocument | null; properties?: Record<string, unknown> }[] }).features) {
@@ -1674,9 +1785,9 @@ export function createMapController(
     }
     const pending = await GeoJsonDataSource.load(data, {
       clampToGround: true,
-      stroke: Color.fromCssColorString(layer.color),
-      strokeWidth: 4,
-      fill: Color.fromCssColorString(layer.color).withAlpha(0.36),
+      stroke: urbanGrid ? urbanStroke : Color.fromCssColorString(layer.color),
+      strokeWidth: urbanGrid ? 1.5 : 4,
+      fill: urbanGrid ? (urbanMode === 'boundary' ? urbanBoundaryFill : urbanResultFill) : Color.fromCssColorString(layer.color).withAlpha(0.36),
       credit: /OSM|OpenStreetMap/.test(layer.source)
         ? new Credit(
             '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors · ODbL</a>',
@@ -1717,7 +1828,15 @@ export function createMapController(
         )
       }
       if (entity.polygon) {
-        entity.polygon.outline = new ConstantProperty(false)
+        if (urbanGrid) {
+          entity.polygon.outline = new ConstantProperty(true)
+          const isResult = urbanMode !== 'boundary'
+          entity.polygon.outlineColor = new ConstantProperty(isResult ? Color.WHITE.withAlpha(0.85) : urbanStroke)
+          entity.polygon.outlineWidth = new ConstantProperty(1)
+          const colorValue = Number(properties.urban_color ?? properties.urban_value)
+          if (!isResult) entity.polygon.material = new ColorMaterialProperty(urbanBoundaryFill)
+          else if (Number.isFinite(colorValue)) entity.polygon.material = new ColorMaterialProperty(urbanResultColor(colorValue))
+        } else entity.polygon.outline = new ConstantProperty(false)
         entity.polygon.classificationType = new ConstantProperty(
           ClassificationType.TERRAIN,
         )
@@ -2079,6 +2198,36 @@ export function createMapController(
     return loading
   }
 
+  async function loadUrbanRepresentationGeoJson(layer: MapLayer, data: unknown, shouldLocate = false) {
+    if (!alive) return
+    remove(layer, 'urban-representation-refresh')
+    layer.attached = true
+    layer.visible = true
+    layer.status = 'loading'
+    layer.progress = null
+    layer.loadPhase = '正在解析网格结果'
+    const entry: Entry = { version: 0, abort: new AbortController(), cleanup: [], sourceKey: `urban-representation:${layer.id}` }
+    entries.set(layer, entry)
+    const current = () => alive && entryCurrent(layer, entry)
+    try {
+      const created = await createGeoResource(layer, entry, data, current)
+      if (!current() || !created?.resource) return
+      entry.resource = created.resource
+      entry.buildings = created.buildings
+      layer.status = 'ready'
+      layer.progress = 100
+      layer.loadPhase = '网格结果已加载'
+      appearance(layer)
+      syncOrder([layer])
+      if (shouldLocate) void locate(layer)
+    } catch (error) {
+      if (!current()) return
+      layer.status = 'error'
+      layer.error = error instanceof Error ? error.message : '网格结果加载失败'
+      layer.loadPhase = '加载失败'
+    }
+  }
+
   async function loadResource(layer: MapLayer, reason: string) {
     remove(layer, reason)
     layer.attached = true
@@ -2194,6 +2343,8 @@ export function createMapController(
           return
         }
         keepLowerViewportTiles(pending)
+        const tileset = pending
+        entry.cleanup.push(() => clearBrightnessShader(tileset))
         layer.tilesModelOrigin = tilesetOrigin(pending.root?.transform)
         entry.diagnostic = { generation: ++tileGeneration, loaded: 0, unloaded: 0, last: performance.now() }
         diagnoseTiles(layer, entry, 'create', true)
@@ -2315,6 +2466,7 @@ export function createMapController(
     }
     pointerPosition = event.endPosition
     navigation()
+    updateUrbanHover(event.endPosition)
   }, ScreenSpaceEventType.MOUSE_MOVE)
   handler.setInputAction((event: { position: Cartesian2 }) => {
     if (!alive) return
@@ -2528,6 +2680,232 @@ export function createMapController(
     })
     viewer.scene.requestRender()
   }
+  type UrbanSelectionPolygon = number[][][]
+
+  function urbanSelectionPolygons(geometry: GeoJSON.Geometry): UrbanSelectionPolygon[] {
+    if (geometry.type === 'Polygon') return [geometry.coordinates as UrbanSelectionPolygon]
+    if (geometry.type === 'MultiPolygon') return geometry.coordinates as UrbanSelectionPolygon[]
+    return []
+  }
+
+  function projectUrbanSelectionRing(ring: number[][]): Cartesian2[] | null {
+    const points: Cartesian2[] = []
+    for (const coordinate of ring) {
+      const longitude = Number(coordinate[0])
+      const latitude = Number(coordinate[1])
+      if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) continue
+      const height = viewer.scene.globe.getHeight(Cartographic.fromDegrees(longitude, latitude)) ?? 0
+      const screen = viewer.scene.cartesianToCanvasCoordinates(
+        Cartesian3.fromDegrees(longitude, latitude, height + 2),
+        new Cartesian2(),
+      )
+      if (!screen) return null
+      points.push(screen)
+    }
+    return points.length >= 3 ? points : null
+  }
+
+  function urbanSelectionInView(): boolean {
+    const selection = urbanSelection
+    if (!selection) return false
+    const points: Cartesian2[] = []
+    for (const polygon of urbanSelectionPolygons(selection.geometry)) {
+      for (const ring of polygon) {
+        const projected = projectUrbanSelectionRing(ring)
+        if (!projected) return false
+        points.push(...projected)
+      }
+    }
+    if (!points.length) return false
+    const canvas = viewer.scene.canvas
+    const centerX = points.reduce((total, point) => total + point.x, 0) / points.length
+    const centerY = points.reduce((total, point) => total + point.y, 0) / points.length
+    const marginX = Math.max(40, canvas.clientWidth * 0.07)
+    const marginTop = Math.max(76, canvas.clientHeight * 0.09)
+    const marginBottom = Math.max(48, canvas.clientHeight * 0.07)
+    return centerX >= marginX && centerX <= canvas.clientWidth - marginX
+      && centerY >= marginTop && centerY <= canvas.clientHeight - marginBottom
+  }
+
+  function focusUrbanSelection() {
+    const selection = urbanSelection
+    if (!selection || !alive) return
+    const corners: Cartesian3[] = []
+    for (const polygon of urbanSelectionPolygons(selection.geometry)) {
+      for (const ring of polygon) {
+        for (const coordinate of ring) {
+          const longitude = Number(coordinate[0])
+          const latitude = Number(coordinate[1])
+          if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) continue
+          const height = viewer.scene.globe.getHeight(Cartographic.fromDegrees(longitude, latitude)) ?? 0
+          corners.push(Cartesian3.fromDegrees(longitude, latitude, height))
+        }
+      }
+    }
+    if (!corners.length) return
+    const sphere = BoundingSphere.fromPoints(corners)
+    if (!Number.isFinite(sphere.radius) || sphere.radius <= 0) return
+    const range = Math.max(sphere.radius * 6, 1400)
+    viewer.camera.flyToBoundingSphere(sphere, {
+      duration: 0.9,
+      offset: new HeadingPitchRange(viewer.camera.heading, viewer.camera.pitch, range),
+    })
+  }
+
+  function traceUrbanSelectionRing(ctx: CanvasRenderingContext2D, ring: Cartesian2[]) {
+    ring.forEach((point, index) => {
+      if (index === 0) ctx.moveTo(point.x, point.y)
+      else ctx.lineTo(point.x, point.y)
+    })
+    ctx.closePath()
+  }
+
+  function extendUrbanCorner(ctx: CanvasRenderingContext2D, from: Cartesian2, toward: Cartesian2, length: number) {
+    const deltaX = toward.x - from.x
+    const deltaY = toward.y - from.y
+    const distance = Math.hypot(deltaX, deltaY)
+    if (!Number.isFinite(distance) || distance < 1) return
+    const ratio = Math.min(1, length / distance)
+    ctx.lineTo(from.x + deltaX * ratio, from.y + deltaY * ratio)
+  }
+
+  function positionUrbanSelectionCanvas(canvas: HTMLCanvasElement) {
+    const sceneCanvas = viewer.scene.canvas
+    const canvasRect = sceneCanvas.getBoundingClientRect()
+    const parentRect = canvas.parentElement?.getBoundingClientRect()
+    if (!parentRect) return
+    const width = sceneCanvas.clientWidth
+    const height = sceneCanvas.clientHeight
+    if (width <= 0 || height <= 0) return
+    Object.assign(canvas.style, {
+      left: `${canvasRect.left - parentRect.left}px`,
+      top: `${canvasRect.top - parentRect.top}px`,
+      width: `${width}px`,
+      height: `${height}px`,
+    })
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const backingWidth = Math.max(1, Math.round(width * dpr))
+    const backingHeight = Math.max(1, Math.round(height * dpr))
+    if (canvas.width !== backingWidth) canvas.width = backingWidth
+    if (canvas.height !== backingHeight) canvas.height = backingHeight
+  }
+
+  function drawUrbanSelection() {
+    const canvas = urbanSelectionCanvas
+    if (!canvas || !alive) return
+    const sceneCanvas = viewer.scene.canvas
+    const width = sceneCanvas.clientWidth
+    const height = sceneCanvas.clientHeight
+    const ctx = canvas.getContext('2d')
+    if (!ctx || width <= 0 || height <= 0) return
+    positionUrbanSelectionCanvas(canvas)
+    const dpr = canvas.width / width
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.clearRect(0, 0, width, height)
+    const selection = urbanSelection
+    if (!selection) return
+    const rings: Cartesian2[][] = []
+    for (const polygon of urbanSelectionPolygons(selection.geometry)) {
+      for (const ring of polygon) {
+        const projected = projectUrbanSelectionRing(ring)
+        if (projected) rings.push(projected)
+      }
+    }
+    if (!rings.length) return
+    ctx.save()
+    ctx.lineJoin = 'round'
+    ctx.lineCap = 'round'
+    for (const ring of rings) {
+      ctx.beginPath()
+      traceUrbanSelectionRing(ctx, ring)
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.10)'
+      ctx.fill()
+    }
+    ctx.save()
+    ctx.shadowColor = 'rgba(37, 99, 235, 0.9)'
+    ctx.shadowBlur = 12
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.95)'
+    ctx.lineWidth = 3.2
+    for (const ring of rings) {
+      ctx.beginPath()
+      traceUrbanSelectionRing(ctx, ring)
+      ctx.stroke()
+    }
+    ctx.restore()
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.98)'
+    ctx.lineWidth = 1.8
+    for (const ring of rings) {
+      ctx.beginPath()
+      traceUrbanSelectionRing(ctx, ring)
+      ctx.stroke()
+    }
+    ctx.save()
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 3
+    ctx.shadowColor = 'rgba(37, 99, 235, 0.95)'
+    ctx.shadowBlur = 9
+    for (const ring of rings) {
+      if (ring.length > 12) continue
+      for (let index = 0; index < ring.length; index++) {
+        const current = ring[index]
+        const previous = ring[(index - 1 + ring.length) % ring.length]
+        const next = ring[(index + 1) % ring.length]
+        ctx.beginPath()
+        ctx.moveTo(current.x, current.y)
+        extendUrbanCorner(ctx, current, previous, 16)
+        ctx.moveTo(current.x, current.y)
+        extendUrbanCorner(ctx, current, next, 16)
+        ctx.stroke()
+      }
+    }
+    ctx.restore()
+    ctx.restore()
+  }
+
+  function clearUrbanSelectionCanvas() {
+    const canvas = urbanSelectionCanvas
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height)
+    canvas.style.display = 'none'
+  }
+
+  function ensureUrbanSelectionCanvas() {
+    if (!alive) return
+    if (!urbanSelectionCanvas) {
+      const canvas = document.createElement('canvas')
+      canvas.className = 'urban-grid-selection-overlay'
+      Object.assign(canvas.style, {
+        position: 'absolute',
+        display: 'block',
+        pointerEvents: 'none',
+        zIndex: '2',
+      })
+      viewer.container.appendChild(canvas)
+      urbanSelectionCanvas = canvas
+    }
+    if (!urbanSelectionRenderRemover) {
+      urbanSelectionRenderRemover = viewer.scene.postRender.addEventListener(() => drawUrbanSelection())
+    }
+  }
+
+  function setUrbanGridSelection(selection: UrbanGridSelection | null, options: { focus?: boolean } = {}) {
+    if (!alive) return
+    urbanSelection = selection
+    if (!selection) {
+      urbanSelectionRenderRemover?.()
+      urbanSelectionRenderRemover = undefined
+      clearUrbanSelectionCanvas()
+      viewer.scene.requestRender()
+      return
+    }
+    ensureUrbanSelectionCanvas()
+    if (urbanSelectionCanvas) urbanSelectionCanvas.style.display = 'block'
+    drawUrbanSelection()
+    viewer.scene.requestRender()
+    if (options.focus && !urbanSelectionInView()) focusUrbanSelection()
+  }
+
   function destroy() {
     if (!alive) return
     for (const overlay of drainageOverlays) overlay.destroy()
@@ -2554,6 +2932,13 @@ export function createMapController(
     viewer.scene.canvas.removeEventListener?.('pointercancel', stopCalibrationDrag)
     entries.clear()
     poiHistory.clear()
+    urbanHoverHandler = null
+    urbanHoverActive = false
+    urbanSelection = null
+    urbanSelectionRenderRemover?.()
+    urbanSelectionRenderRemover = undefined
+    urbanSelectionCanvas?.remove()
+    urbanSelectionCanvas = undefined
     basemapSwitcher.destroy()
     handler.destroy()
     viewer.destroy()
@@ -2582,6 +2967,14 @@ export function createMapController(
       }
     },
     load,
+    loadUrbanRepresentationGeoJson,
+    setUrbanGridHover(handler: ((value: UrbanGridHover | null) => void) | null) {
+      const previous = urbanHoverHandler
+      urbanHoverHandler = handler
+      if (!handler) urbanHoverActive = false
+      if (previous && previous !== handler) previous(null)
+    },
+    setUrbanGridSelection,
     async setTilesPlacement(layer: MapLayer, value: TilesPlacement) {
       if (layer.tiles_calibrated || tilesCalibration?.layer === layer) return
       Object.assign(layer, tilesPlacement(value))
@@ -2590,6 +2983,8 @@ export function createMapController(
     },
     beginTilesCalibration,
     updateTilesCalibration,
+    getTilesCalibrationBrightness: () => tilesCalibration?.brightness ?? 100,
+    updateTilesCalibrationBrightness,
     pickTilesCalibrationPivot,
     prepareTilesCalibration,
     hasTilesCalibrationChanges,

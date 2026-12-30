@@ -117,17 +117,28 @@ def recover_tiles_publications(session: Session):
         shutil.rmtree(work)
 
 
+def _with_brightness(payload: bytes, percent: int) -> bytes:
+    document = json.loads(payload)
+    if not isinstance(document, dict) or not isinstance(document.get("root"), dict):
+        raise ValueError("瓦片清单入口无效")
+    extras = document.setdefault("extras", {})
+    if not isinstance(extras, dict):
+        raise ValueError("瓦片清单的 extras 不是对象，无法保留原有数据并写入亮度")
+    extras["city_platform_brightness_percent"] = percent
+    return json.dumps(document, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+
+
 def publish_calibration(session: Session, asset_id: str, body: TilesCalibrationInput):
-    from app.services.tiles_calibration_geometry import rewrite_tilesets, validate_matrix
+    from app.services.tiles_calibration_geometry import rewrite_tilesets
 
     work = None
     discard_work = True
     started = perf_counter()
     try:
         asset, version = _current(session, asset_id, body)
-        transform = validate_matrix(body.matrix)
         source, entry = published_location(asset, version.entry_url)
         prior = {item["path"]: item for item in version.file_manifest}
+        bounds = version.bounds
 
         def read(path):
             if path not in prior:
@@ -138,12 +149,18 @@ def publish_calibration(session: Session, asset_id: str, body: TilesCalibrationI
             return payload
 
         session.rollback()
-        rewritten = rewrite_tilesets(entry, read, transform)
-        if entry not in rewritten or not rewritten.keys() <= prior.keys():
-            raise ValueError("不能生成完整的校准清单")
-        bounds = _tiles_bounds(json.loads(rewritten[entry]))
-        if bounds is None:
-            raise ValueError("校准后的模型缺少有效的 WGS84 范围")
+        # A brightness edit must leave even uncalibrated models' placement and bounds alone.
+        if body.matrix is not None:
+            rewritten = rewrite_tilesets(entry, read, body.matrix)
+            if entry not in rewritten or not rewritten.keys() <= prior.keys():
+                raise ValueError("不能生成完整的校准清单")
+            bounds = _tiles_bounds(json.loads(rewritten[entry]))
+            if bounds is None:
+                raise ValueError("校准后的模型缺少有效的 WGS84 范围")
+        else:
+            rewritten = {entry: read(entry)}
+        if body.brightness_percent is not None:
+            rewritten[entry] = _with_brightness(rewritten[entry], body.brightness_percent)
         logger.info('calibration asset_id=%s stage=prepare duration_ms=%.2f', asset_id, (perf_counter() - started) * 1000)
         work = temporary_tile_directory("tiles-publish-")
         staged = work / "staged"
@@ -169,7 +186,8 @@ def publish_calibration(session: Session, asset_id: str, body: TilesCalibrationI
                           entry_url=f"/data-files/{copied_id}/{quote(entry)}", current_version="1.0.0",
                           byte_size=size, file_count=len(manifest), uploaded_at=datetime.now(timezone.utc))
             version = AssetVersion(asset_id=asset.id, version=asset.current_version, entry_url=asset.entry_url,
-                                   byte_size=size, file_count=len(manifest), revision=0)
+                                   byte_size=size, file_count=len(manifest), revision=0,
+                                   tiles_calibrated=version.tiles_calibrated, tiles_terrain_anchor=version.tiles_terrain_anchor)
             session.add(asset)
             session.flush()
             session.add(version)
@@ -193,11 +211,12 @@ def publish_calibration(session: Session, asset_id: str, body: TilesCalibrationI
             version.revision += 1
             version.byte_size, version.file_count = size, len(manifest)
             version.file_manifest, version.bounds = manifest, bounds
-            version.tiles_calibrated = True
-            version.tiles_terrain_anchor = body.terrain_anchor.model_dump()
+            if body.terrain_anchor is not None:
+                version.tiles_calibrated = True
+                version.tiles_terrain_anchor = body.terrain_anchor.model_dump()
             asset.byte_size, asset.file_count = size, len(manifest)
             session.flush()
-            if not copying:
+            if not copying and body.matrix is not None:
                 for layer in session.scalars(select(Layer).where(Layer.asset_id == asset_id,
                                                                  Layer.asset_version == version.version)):
                     set_calibrated_layer(layer, version)

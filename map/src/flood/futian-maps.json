@@ -1,0 +1,100 @@
+{
+  "bounds": [
+    113.98905493199871,
+    22.510136172167364,
+    114.1020772024935,
+    22.58472190047793
+  ],
+  "width": 1536,
+  "height": 1152,
+  "maxLevel": 0,
+  "gridMetres": 20,
+  "event": 67,
+  "cells": 98701,
+  "layers": {
+    "dem": {
+      "minimum": 0,
+      "maximum": 50,
+      "colors": [
+        "#00864b",
+        "#2dac61",
+        "#a6d96a",
+        "#ffffbf",
+        "#fdae61",
+        "#f46d43",
+        "#c71931"
+      ],
+      "ticks": [
+        0,
+        10,
+        20,
+        30,
+        40,
+        50
+      ],
+      "range": [
+        0.693749189376831,
+        49.999290466308594
+      ],
+      "aboveScale": 0
+    },
+    "rain": {
+      "minimum": 22,
+      "maximum": 40,
+      "colors": [
+        "#e1f5fe",
+        "#9cddf4",
+        "#4fb6e1",
+        "#2481c4",
+        "#2853a0",
+        "#192965",
+        "#27124f"
+      ],
+      "ticks": [
+        22,
+        26,
+        31,
+        36,
+        40
+      ],
+      "range": [
+        23.227785110473633,
+        38.53097152709961
+      ],
+      "aboveScale": 0
+    },
+    "slope": {
+      "minimum": 0,
+      "maximum": 20,
+      "colors": [
+        "#ffffff",
+        "#ffded3",
+        "#ffab95",
+        "#fa775c",
+        "#ee462f",
+        "#c9231b",
+        "#83000c"
+      ],
+      "ticks": [
+        0,
+        4,
+        8,
+        12,
+        16,
+        20
+      ],
+      "range": [
+        0.0,
+        57.55534362792969
+      ],
+      "aboveScale": 909
+    }
+  },
+  "numpy": "2.5.4",
+  "sha256": {
+    "static.npz": "c1817fa49bf343a6f05d61e3e1c91769b86eaac0c9f10fd83cdf3615c37c6013",
+    "event67.npz": "df5eabbce607e6481306cb63dac4866f9255b598383ed2625495ddc30b1ef62b",
+    "candidate_coordinates.npz": "487e8c6ab7ca4982d0fc1c0b1808eae03f0ab093994b3308963d8adb32a830d0",
+    "candidate.json": "156579b766643dbf2622edade996fde595c6391fba57e6c34f8aa981a7307bef"
+  }
+}

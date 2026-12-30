@@ -3,7 +3,6 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
-from app.cruds.bookmarks import scene_is_bookmarked
 from app.cruds.scenes import delete_version, replace_references, scene_page, update_version
 from app.services.builtin_assets import BUILTIN_LAYERS, CAMPUS_KEYS, builtin_asset_id
 from app.schemas.scenes import SceneInput, SceneOutput
@@ -104,8 +103,6 @@ def update_scene(identity: str, body: SceneInput, session: Session, expected: in
 def delete_scene(identity: str, session: Session, expected: int):
     reserve_writer(session)
     check_version(scene_record(session, identity), expected)
-    if scene_is_bookmarked(session, identity):
-        raise ApiProblem(409, "SCENE_BOOKMARKED", "场景仍被收藏，请先在「收藏与链接」中解除收藏")
     if delete_version(session, identity, expected) != 1:
         raise ApiProblem(409, "SCENE_VERSION_CONFLICT", "场景已更新，请读取最新版本后再删除")
     session.commit()

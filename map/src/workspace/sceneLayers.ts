@@ -6,17 +6,6 @@ import { classColors } from '../oem/oemState.ts'
 
 export const sceneTilesPlacement = (state: SceneLayerState) => tilesPlacement(state, !!state.tiles_ground_anchor)
 
-export const captureLayers = (layers: MapLayer[]): SceneLayerState[] => layers.map((layer, index) => ({
-  layer_id: layer.id,
-  ...(layer.building_display ? { building_display: layer.building_display } : {}),
-  name: layer.name,
-  category: layer.category,
-  ...(layer.group_id ? { group_id: layer.group_id, group_name: layer.group_name, class_id: layer.class_id } : {}),
-  asset: layer.asset_id && layer.asset_version ? { asset_id: layer.asset_id, version: layer.asset_version } : null,
-  map_attached: layer.map_attached ?? layer.attached, map_visible: layer.visible, map_opacity: layer.opacity, road_max_level: layer.road_max_level ?? 2, order: layer.order ?? index,
-  ...(layer.type === '3dtiles' ? tilesPlacement(layer, true) : {}),
-}))
-
 export async function prepareSceneLayers(states: SceneLayerState[], catalog: MapLayer[], signal?: AbortSignal) {
   return Promise.all(states.map(async state => {
     const asset = state.asset ? await getAssetVersion(state.asset.asset_id, state.asset.version, signal) : null

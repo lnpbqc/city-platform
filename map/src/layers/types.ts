@@ -71,17 +71,15 @@ export interface LayerMapState extends TilesPlacement {
 export interface Bookmark {
   id: string
   name: string
-  kind: 'region' | 'point' | 'scene'
+  kind: 'region' | 'point'
   region_id: string | null
   longitude: number | null
   latitude: number | null
   created_at: string
-  state?: import('../router/workspaceState').WorkspaceState | null
 }
 export type BookmarkInput =
   | { name: string; kind: 'region'; region_id: string }
   | { name: string; kind: 'point'; longitude: number; latitude: number }
-  | { name: string; kind: 'scene'; state: import('../router/workspaceState').WorkspaceState }
 export type AssetReference =
   | { type: 'oem_batch' | 'oem_result' | 'oem_publication'; id: string; name: string; task_id: string }
   | { type?: 'layer'; id: string; name: string }

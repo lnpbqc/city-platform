@@ -13,7 +13,7 @@ import {
   type ImageryProvider,
 } from 'cesium'
 import { ionTerrainConfigured } from './terrainSetting.ts'
-import type { BasemapKind } from './basemapSetting.ts'
+import { localMap, type BasemapKind, type LocalMapKind } from './basemapSetting.ts'
 
 type BasemapEnvironment = {
   projectImageryUrl?: string
@@ -29,6 +29,9 @@ export function createBasemapSwitcher(
   env: BasemapEnvironment,
   alive: () => boolean,
   onNotice: (message: string) => void,
+  createLocal?: (kind: LocalMapKind) => ImageryProvider,
+  localScope: () => string = () => '',
+  firstLayerIndex = 0,
 ) {
   let revision = 0
   let activeKind: BasemapKind | undefined
@@ -75,7 +78,7 @@ export function createBasemapSwitcher(
       tileMatrixLabels: Array.from({ length: 19 }, (_, level) => String(level)),
       tilingScheme: new WebMercatorTilingScheme(),
       minimumLevel: 1,
-      maximumLevel,
+      maximumLevel: layer === 'ter' || layer === 'cta' ? Math.min(14, maximumLevel) : maximumLevel,
       subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'],
       credit: new Credit('<a href="https://www.tianditu.gov.cn/" target="_blank" rel="noopener">天地图</a>', true),
     })
@@ -116,22 +119,29 @@ export function createBasemapSwitcher(
   async function setBasemap(kind: BasemapKind, options?: { annotations?: boolean }): Promise<boolean> {
     const request = ++revision
     if (!alive() || disposed) return false
-    const annotations = options?.annotations ?? kind === 'vector'
-    if ((kind === 'vector' || annotations) && !key) {
-      onNotice(`尚未配置 VITE_TIANDITU_KEY，${kind === 'vector' ? '矢量底图' : '影像注记'}不可用。`)
+    const local = localMap(kind)
+    if (local && !createLocal) return false
+    const annotations = !local && (options?.annotations ?? kind === 'vector')
+    if ((kind === 'vector' || kind === 'relief' || annotations) && !key) {
+      onNotice(`尚未配置 VITE_TIANDITU_KEY，${kind === 'relief' ? '地形晕渲' : kind === 'vector' ? '矢量底图' : '影像注记'}不可用。`)
       return false
     }
-    const ids = [kind, ...(annotations ? [kind === 'vector' ? 'cva' : 'cia'] : [])]
-    if (activeKind === kind && active.length === ids.length && ids.every(id => active.includes(cached.get(id)!))) return true
+    const ids = [kind, ...(annotations ? [kind === 'relief' ? 'cta' : kind === 'vector' ? 'cva' : 'cia'] : [])]
+    // Capture the region before comparing layers so two cities never reuse the same raster.
+    const scope = local ? localScope() : ''
+    const cacheKey = (id: string) => scope ? scope + '/' + id : id
+    if (activeKind === kind && active.length === ids.length && ids.every(id => active.includes(cached.get(cacheKey(id))!))) return true
     const current = () => alive() && !disposed && request === revision
     const added = new Map<string, typeof active[number]>()
     try {
       if (token) Ion.defaultAccessToken = token
       for (const id of ids) {
-        if (cached.has(id)) continue
+        if (cached.has(cacheKey(id))) continue
         let provider: ImageryProvider
-        if (id === 'vector') provider = wmts('vec')
-        else if (id === 'cia' || id === 'cva') provider = wmts(id)
+        if (localMap(id)) provider = createLocal!(id)
+        else if (id === 'vector') provider = wmts('vec')
+        else if (id === 'relief') provider = wmts('ter')
+        else if (id === 'cia' || id === 'cva' || id === 'cta') provider = wmts(id)
         else if (projectImageryUrl) provider = await TileMapServiceImageryProvider.fromUrl(projectImageryUrl)
         else if (tianditu && key) provider = wmts('img')
         else provider = token
@@ -139,12 +149,13 @@ export function createBasemapSwitcher(
           : await TileMapServiceImageryProvider.fromUrl(buildModuleUrl('Assets/Textures/NaturalEarthII'))
         if (!current()) return false
         // Keep all owned imagery below business overlays, including hidden bases.
-        const layer = viewer.imageryLayers.addImageryProvider(provider, cached.size + added.size)
+        const layer = viewer.imageryLayers.addImageryProvider(provider, firstLayerIndex + cached.size + added.size)
         layer.show = false
         const entry: typeof active[number] = { layer }
-        added.set(id, entry)
+        added.set(cacheKey(id), entry)
         entry.unsubscribe = provider.errorEvent.addEventListener(() => {
-          if (alive() && !disposed && active.includes(entry)) onNotice(id === 'imagery' && projectImageryUrl
+          if (alive() && !disposed && active.includes(entry)) onNotice(local ? '专题瓦片加载失败，请检查本地图层文件。'
+            : id === 'imagery' && projectImageryUrl
             ? '项目正射影像瓦片加载失败，请检查瓦片服务和网络。'
             : id !== 'imagery' || tianditu
             ? '天地图瓦片加载失败，请检查 Key 和网络；专题图层仍可操作。'
@@ -153,7 +164,7 @@ export function createBasemapSwitcher(
       }
       for (const [id, entry] of added) cached.set(id, entry)
       for (const entry of active) entry.layer.show = false
-      active = ids.map(id => cached.get(id)!)
+      active = ids.map(id => cached.get(cacheKey(id))!)
       for (const entry of active) entry.layer.show = true
       activeKind = kind
       if (kind === 'imagery' && !projectImageryUrl && !token && !(tianditu && key)) onNotice(tianditu
@@ -166,9 +177,10 @@ export function createBasemapSwitcher(
         entry.unsubscribe?.()
         if (alive()) viewer.imageryLayers.remove(entry.layer, true)
       }
-      if (current()) onNotice(kind === 'imagery' && projectImageryUrl
+      if (current()) onNotice(local ? '专题底图不可用，请检查本地文件。'
+        : kind === 'imagery' && projectImageryUrl
         ? '项目正射影像不可用，请检查 TMS 地址。'
-        : kind === 'vector' || tianditu
+        : kind !== 'imagery' || tianditu
         ? '天地图底图不可用，请检查 Key、网络或本地底图资源；当前保留原底图。'
         : 'ion 影像不可用，请检查 Token、网络和资源权限；当前保留原底图。')
       return false

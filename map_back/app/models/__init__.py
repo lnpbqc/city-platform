@@ -12,3 +12,4 @@ from .geojson import GeoJSONSnapshot as GeoJSONSnapshot, GeoJSONMember as GeoJSO
 from .render import RenderJob as RenderJob
 from .building import BuildingJob as BuildingJob
 from .oem import OemTask as OemTask, OemBatch as OemBatch, OemResult as OemResult, ThematicGroup as ThematicGroup, OemPublication as OemPublication, OemOperation as OemOperation
+from .representation import RepresentationModelPackage as RepresentationModelPackage, RepresentationDataPackage as RepresentationDataPackage, RepresentationRun as RepresentationRun

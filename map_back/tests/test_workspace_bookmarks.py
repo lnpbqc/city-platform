@@ -1,33 +1,10 @@
-from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
-import hashlib
-from threading import Event
-
 import pytest
-from sqlalchemy import func, select
 
-from app.services import bookmarks, scenes
-from app.database import FILES_DIR, SessionLocal
-from app.models import Bookmark
-from test_scenes import draft, layer_state, upload
-
-
-def workspace(scene, **changes):
-    return {"page": "map", "scene_id": scene["id"], "scene_version": scene["version"],
-            "run_id": scene["run_id"], "time": "2026-10-25T08:00:00+08:00", "resolution": "day",
-            "camera": deepcopy(scene["camera"]), "comparison": {"time": "2026-10-26T09:00:00+08:00", "resolution": "hour"}, **changes}
-
-
-def save_bookmark(client, state, **changes):
-    return client.post("/api/bookmarks", json={"name": "工作区收藏", "kind": "scene", "state": state, **changes})
-
-
-def file_hashes():
-    return {path.relative_to(FILES_DIR).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in FILES_DIR.rglob("*") if path.is_file()}
+from test_scenes import draft
 
 
 def test_legacy_bookmark_shapes_defaults_and_existing_crud_remain_compatible(client):
+    saved = []
     for body in ({"name": "地区", "kind": "region", "region_id": "440100"},
                  {"name": "点位", "kind": "point", "longitude": 0, "latitude": 0, "state": None}):
         response = client.post("/api/bookmarks", json=body)
@@ -36,86 +13,26 @@ def test_legacy_bookmark_shapes_defaults_and_existing_crud_remain_compatible(cli
         assert set(item) == {"id", "name", "kind", "region_id", "longitude", "latitude", "created_at", "state"}
         assert item["state"] is None and item["created_at"].endswith("Z")
         assert client.patch(f"/api/bookmarks/{item['id']}", json={"name": "改名"}).json() == {**item, "name": "改名"}
-    assert len(client.get("/api/bookmarks").json()) == 2
+        saved.append(item["id"])
+
+    assert {item["id"] for item in client.get("/api/bookmarks").json()} == set(saved)
+    for identity in saved:
+        assert client.delete(f"/api/bookmarks/{identity}").status_code == 204
+    assert client.get("/api/bookmarks").json() == []
 
 
-def test_full_workspace_state_is_utc_json_and_rename_does_not_change_the_snapshot(client):
-    scene = client.post("/api/scenes", json=draft()).json()
-    response = save_bookmark(client, workspace(scene))
-    assert response.status_code == 201, response.text
-    item = response.json()
-    expected = {**workspace(scene), "time": "2026-10-25T00:00:00Z",
-                "comparison": {"time": "2026-10-26T01:00:00Z", "resolution": "hour"}}
-    assert item["state"] == expected
-    assert item["region_id"] is item["longitude"] is item["latitude"] is None
-    with SessionLocal() as session:
-        assert session.get(Bookmark, item["id"]).state == expected
-    renamed = client.patch(f"/api/bookmarks/{item['id']}", json={"name": "  新名称  "})
-    assert renamed.status_code == 200 and renamed.json() == {**item, "name": "新名称"}
-    assert client.patch(f"/api/bookmarks/{item['id']}", json={"name": "不能替换", "state": {}}).status_code == 422
-    assert client.get("/api/bookmarks").json() == [{**item, "name": "新名称"}]
-    assert client.delete(f"/api/bookmarks/{item['id']}").status_code == 204
-    assert client.get(f"/api/scenes/{scene['id']}").json() == scene
-
-
-def test_map_workspace_accepts_null_times_and_default_hour_resolution(client):
-    scene = client.post("/api/scenes", json=draft()).json()
-    state = workspace(scene, page="map", comparison=None, time=None)
-    state.pop("resolution")
-    response = save_bookmark(client, state)
-    assert response.status_code == 201, response.text
-    assert response.json()["state"] == {**state, "resolution": "hour"}
-
-
-@pytest.mark.parametrize("changes", [
-    {"state": None}, {"state": {}}, {"region_id": "440100"}, {"longitude": 0}, {"latitude": 0},
-    {"kind": "region", "region_id": "440100"}, {"kind": "point", "longitude": 0, "latitude": 0},
+@pytest.mark.parametrize("body", [
+    {"name": "完整画面", "kind": "scene"},
+    {"name": "点位", "kind": "point", "longitude": 0, "latitude": 0, "state": {"page": "map"}},
 ])
-def test_workspace_and_legacy_location_fields_cannot_mix(client, changes):
-    state = workspace({"id": "scene", "version": 1, "run_id": None, "camera": draft()["camera"]})
-    response = client.post("/api/bookmarks", json={"name": "错误收藏", "kind": "scene", "state": state, **changes})
+def test_bookmarks_reject_workspace_state(client, body):
+    response = client.post("/api/bookmarks", json=body)
     assert response.status_code == 422 and response.json()["code"] == "VALIDATION_ERROR"
     assert client.get("/api/bookmarks").json() == []
 
 
-@pytest.mark.parametrize("changes", [
-    {"page": "other"}, {"scene_id": ""}, {"scene_id": "   "}, {"scene_version": 0}, {"scene_version": 1.5},
-    {"time": "2026-10-25T08:00:00"}, {"resolution": "minute"}, {"extra": "not allowed"},
-    {"comparison": {"time": "2026-10-25T00:00:00", "resolution": "hour"}},
-    {"comparison": {"time": "2026-10-25T00:00:00Z", "resolution": "hour", "extra": 1}},
-    {"comparison": {"time": "2026-10-25T00:00:00Z", "resolution": "minute"}},
-    {"page": "simulation"}, {"camera": {**draft()["camera"], "height": "NaN"}},
-    {"time": "9999-12-31T23:00:00-10:00"},
-])
-def test_workspace_state_validates_time_camera_versions_and_unknown_fields(client, changes):
-    state = workspace({"id": "scene", "version": 1, "run_id": None, "camera": draft()["camera"]}, **changes)
-    response = save_bookmark(client, state)
-    assert response.status_code == 422 and response.json()["code"] == "VALIDATION_ERROR", response.text
-    assert response.json()["trace_id"] == response.headers["x-trace-id"]
-    assert client.get("/api/bookmarks").json() == []
-
-
-@pytest.mark.parametrize("changes,status,code", [
-    ({"scene_id": "missing"}, 404, "SCENE_NOT_FOUND"),
-    ({"scene_version": 2}, 409, "SCENE_VERSION_CONFLICT"),
-    ({"run_id": "missing"}, 422, "VALIDATION_ERROR"),
-])
-def test_reference_failures_never_create_bookmarks_and_include_trace(client, changes, status, code):
+def test_saved_scene_links_still_check_the_scene_version(client):
     scene = client.post("/api/scenes", json=draft()).json()
-    response = save_bookmark(client, workspace(scene, **changes))
-    assert response.status_code == status and response.json()["code"] == code, response.text
-    assert response.json()["trace_id"] == response.headers["x-trace-id"]
-    if code == "SCENE_VERSION_CONFLICT":
-        assert response.json()["detail"]["current_version"] == 1
-    with SessionLocal() as session:
-        assert session.scalar(select(func.count()).select_from(Bookmark)) == 0
-
-
-
-
-def test_scene_version_reads_reject_stale_urls_and_bookmarks_block_deletion(client):
-    scene = client.post("/api/scenes", json=draft()).json()
-    item = save_bookmark(client, workspace(scene)).json()
     endpoint = f"/api/scenes/{scene['id']}"
     valid = client.get(endpoint, params={"version": 1})
     assert valid.status_code == 200 and valid.json() == scene and valid.headers["etag"] == '"1"'
@@ -125,11 +42,6 @@ def test_scene_version_reads_reject_stale_urls_and_bookmarks_block_deletion(clie
     assert stale.json()["detail"]["current_version"] == 2
     assert client.get(endpoint).json() == updated
     assert client.get(endpoint, params={"version": 2}).headers["etag"] == '"2"'
-    assert client.get("/api/bookmarks").json() == [item]
-    blocked = client.delete(endpoint, headers={"If-Match": '"2"'})
-    assert blocked.status_code == 409 and blocked.json()["code"] == "SCENE_BOOKMARKED"
-    assert client.get("/api/bookmarks").json() == [item]
-    assert client.delete(f"/api/bookmarks/{item['id']}").status_code == 204
     assert client.delete(endpoint, headers={"If-Match": '"2"'}).status_code == 204
     assert client.get(endpoint, params={"version": 1}).json()["code"] == "SCENE_NOT_FOUND"
 
@@ -141,47 +53,76 @@ def test_scene_version_query_is_a_positive_integer(client, version):
     assert response.status_code == 422 and response.json()["code"] == "VALIDATION_ERROR"
 
 
-def test_deleting_bookmark_keeps_its_scene_asset_references_and_all_files(client):
-    layer = upload(client).json()
-    scene = client.post("/api/scenes", json={**draft(), "layers": [layer_state(layer)]}).json()
-    before = file_hashes()
-    item = save_bookmark(client, workspace(scene)).json()
-    assert client.delete(f"/api/layers/{layer['id']}").status_code == 204
-    assert client.delete(f"/api/bookmarks/{item['id']}").status_code == 204
-    assert client.delete(f"/api/assets/{layer['asset_id']}").json()["code"] == "ASSET_IN_USE"
-    assert file_hashes() == before
+def test_upgrade_cleans_workspace_bookmarks_and_preserves_location_bookmarks_and_scenes(tmp_path):
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
 
+    backend = Path(__file__).resolve().parents[1]
+    environment = {**os.environ, "MAP_STORAGE_DIR": str(tmp_path),
+                   "MAP_DATABASE_URL": "sqlite:///" + (tmp_path / "catalog.db").as_posix(),
+                   "PYTHONIOENCODING": "utf-8"}
+    script = r'''
+from datetime import datetime, timezone
 
-@pytest.mark.parametrize("first_writer", ["bookmark", "scene"])
-def test_bookmark_validation_and_scene_update_compete_in_one_real_write_transaction(client, monkeypatch, first_writer):
-    scene = client.post("/api/scenes", json=draft()).json()
-    holding, competing, release = Event(), Event(), Event()
-    original_bookmark, original_scene = bookmarks.reserve_writer, scenes.reserve_writer
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import MetaData, Table, inspect, select
 
-    def reserve(session, action, original):
-        if action == first_writer:
-            original(session)
-            holding.set()
-            assert release.wait(5)
-        else:
-            competing.set()
-            original(session)
+from app.database import engine
+from app.main import app
 
-    monkeypatch.setattr(bookmarks, "reserve_writer", lambda session: reserve(session, "bookmark", original_bookmark))
-    monkeypatch.setattr(scenes, "reserve_writer", lambda session: reserve(session, "scene", original_scene))
-    operations = {"bookmark": lambda: save_bookmark(client, workspace(scene)),
-                  "scene": lambda: client.put(f"/api/scenes/{scene['id']}", json={**draft(), "name": "并发更新"}, headers={"If-Match": '"1"'})}
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(operations[first_writer])
-        assert holding.wait(5)
-        second = pool.submit(operations["scene" if first_writer == "bookmark" else "bookmark"])
-        try:
-            assert competing.wait(5)
-        finally:
-            release.set()
-        first_result, second_result = first.result(timeout=10), second.result(timeout=10)
-    bookmark = first_result if first_writer == "bookmark" else second_result
-    updated = second_result if first_writer == "bookmark" else first_result
-    assert updated.status_code == 200
-    assert bookmark.status_code == (201 if first_writer == "bookmark" else 409), bookmark.text
-    assert len(client.get("/api/bookmarks").json()) == (1 if first_writer == "bookmark" else 0)
+config = Config("alembic.ini")
+command.upgrade(config, "0031_building_heatmap")
+metadata = MetaData()
+assets = Table("assets", metadata, autoload_with=engine)
+asset_versions = Table("asset_versions", metadata, autoload_with=engine)
+scenes = Table("scenes", metadata, autoload_with=engine)
+references = Table("scene_asset_references", metadata, autoload_with=engine)
+bookmarks = Table("bookmarks", metadata, autoload_with=engine)
+location_columns = ("id", "name", "kind", "region_id", "longitude", "latitude", "created_at")
+locations = (
+    {"id": "point", "name": "点位", "kind": "point", "region_id": None, "longitude": 113.3, "latitude": 23.1},
+    {"id": "region", "name": "地区", "kind": "region", "region_id": "440100", "longitude": None, "latitude": None},
+)
+now = datetime.now(timezone.utc)
+scene = {"name": "旧场景", "camera": {"longitude": 113.3, "latitude": 23.1, "height": 800,
+         "heading": 0, "pitch": -1.2, "roll": 0, "scene_mode": "3d"},
+         "layers": [{"layer_id": "road-layer", "asset": {"asset_id": "road", "version": "1"},
+                     "map_attached": True, "map_visible": True, "map_opacity": 1, "order": 0}]}
+with engine.begin() as connection:
+    connection.execute(assets.insert().values(id="road", name="道路", type="geojson", source_kind="upload",
+        byte_size=0, file_count=0, discovered_at=now, status="active", error=""))
+    connection.execute(asset_versions.insert().values(asset_id="road", version="1", entry_url="/data-files/road.json",
+        byte_size=0, file_count=0, created_at=now))
+    connection.execute(scenes.insert().values(id="scene", version=2, document=scene, created_at=now, updated_at=now))
+    connection.execute(references.insert().values(scene_id="scene", asset_id="road", asset_version="1"))
+    connection.execute(bookmarks.insert(), [{**item, "created_at": now, "state": None} for item in locations])
+    connection.execute(bookmarks.insert().values(id="workspace", name="旧画面收藏", kind="scene",
+        created_at=now, state={"page": "map", "scene_id": "scene", "scene_version": 2}))
+    before = connection.execute(select(*[bookmarks.c[key] for key in location_columns])
+        .where(bookmarks.c.kind != "scene").order_by(bookmarks.c.id)).all()
+    scene_data = connection.execute(select(scenes)).all()
+    reference_data = connection.execute(select(references)).all()
+
+command.upgrade(config, "head")
+assert "state" not in {column["name"] for column in inspect(engine).get_columns("bookmarks")}
+remaining = Table("bookmarks", MetaData(), autoload_with=engine)
+with engine.connect() as connection:
+    assert connection.execute(select(remaining).order_by(remaining.c.id)).all() == before
+    assert connection.execute(select(scenes)).all() == scene_data
+    assert connection.execute(select(references)).all() == reference_data
+
+client = TestClient(app)
+result = client.get("/api/scenes/scene?version=2")
+assert result.status_code == 200, result.text
+assert result.json()["layers"][0]["asset"] == {"asset_id": "road", "version": "1"}
+assert result.headers["etag"] == '"2"'
+
+engine.dispose()
+'''
+    result = subprocess.run([sys.executable, "-c", script], cwd=backend, env=environment,
+                            capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr

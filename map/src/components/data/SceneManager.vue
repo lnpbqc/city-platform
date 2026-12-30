@@ -86,7 +86,7 @@ onBeforeUnmount(() => { alive = false; request?.abort() })
     <div class="table-description"><span>{{ total }} 个场景</span><p>打开保存的画面，或删除不再使用的场景。</p></div>
     <div v-if="loading" class="empty-state" role="status"><LoaderCircle :size="24" class="spin" /><strong>正在读取场景</strong></div>
     <div v-else-if="error" class="empty-state" role="alert"><Layers :size="32" :stroke-width="1.3" /><strong>场景加载失败</strong><p>{{ error }}</p></div>
-    <div v-else-if="!scenes.length" class="empty-state"><Layers :size="32" :stroke-width="1.3" /><strong>{{ query ? '没有匹配的场景' : '还没有保存的场景' }}</strong><p>{{ query ? '调整名称或场景 ID 后再搜索。' : '收藏当前地图画面后，可在这里管理。' }}</p></div>
+    <div v-else-if="!scenes.length" class="empty-state"><Layers :size="32" :stroke-width="1.3" /><strong>{{ query ? '没有匹配的场景' : '还没有保存的场景' }}</strong><p v-if="query">调整名称或场景 ID 后再搜索。</p></div>
     <ul v-else class="scenes">
       <li v-for="scene in scenes" :key="scene.id">
         <div class="scene-summary">

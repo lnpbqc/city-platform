@@ -14,7 +14,6 @@ const emit = defineEmits<{
     <a class="brand" href="#" aria-label="城市韧性" @click.prevent="emit('home')">
       <span class="brand-mark"><Layers :size="23" :stroke-width="1.8" /></span>
       <span class="brand-name">城市韧性<span class="brand-en">CITY RESILIENCE</span></span>
-      <span class="prototype-label">地图原型</span>
     </a>
     <nav class="top-nav" aria-label="工作台导航">
       <button
@@ -25,11 +24,12 @@ const emit = defineEmits<{
         <MapIcon :size="16" />地图工作台
       </button>
       <button
+        class="simulation-nav"
         :class="{ 'nav-current': page === 'simulation' }"
         :aria-pressed="page === 'simulation'"
         @click="emit('navigate', 'simulation')"
       >
-        <Route :size="16" />仿真推演
+        <Route :size="16" /><span>智能分析<wbr>与仿真</span>
       </button>
       <button
         :class="{ 'nav-current': page === 'data' }"
@@ -43,7 +43,6 @@ const emit = defineEmits<{
     </nav>
     <div class="topbar-right">
       <slot name="tools" />
-      <span class="local-label"><i></i>本地工作空间</span>
       <button class="icon-button" aria-label="操作帮助" @click="emit('help')">
         <CircleHelp :size="19" />
       </button>
@@ -94,15 +93,6 @@ const emit = defineEmits<{
   margin-top: 2px;
   color: #475569;
 }
-.prototype-label {
-  font-size: 12px;
-  letter-spacing: 0;
-  font-weight: 400;
-  color: #475569;
-  border-left: 1px solid #dce2eb;
-  padding-left: 12px;
-  margin-left: 3px;
-}
 .top-nav {
   align-self: stretch;
   display: flex;
@@ -148,21 +138,6 @@ const emit = defineEmits<{
   align-items: center;
   gap: 20px;
 }
-.local-label {
-  white-space: nowrap;
-  font-size: 14px;
-  color: #475569;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-@media (max-width: 1100px) { .local-label { display: none; } }
-.local-label i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #4d9e85;
-}
 .avatar {
   width: 30px;
   height: 30px;
@@ -182,12 +157,6 @@ const emit = defineEmits<{
   }
   .topbar-right {
     gap: 10px;
-  }
-  .local-label {
-    display: none;
-  }
-  .prototype-label {
-    display: none;
   }
   .top-nav {
     gap: 20px;
@@ -236,5 +205,7 @@ const emit = defineEmits<{
   .topbar { padding: 0 8px; }
   .brand { min-width: 44px; justify-content: center; }
   .brand-name { display: none; }
+  .top-nav { min-width: 0; }
+  .top-nav > .simulation-nav { min-width: 0; line-height: 1.15; text-wrap: balance; white-space: normal; }
 }
 </style>

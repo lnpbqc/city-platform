@@ -33,8 +33,8 @@ import type { LayerRecord, MapLayer, Selection, ObjectRecord } from '../layers/t
 import { editablePoi } from '../map/poi'
 import type { SceneRecord } from '../workspace/sceneTypes'
 import type { CameraState } from '../map/mapNavigation'
-import type { WorkspaceAddress, WorkspaceCapture } from '../router/workspaceState'
-import { captureLayers, prepareSceneLayers } from '../workspace/sceneLayers'
+import type { WorkspaceAddress } from '../router/workspaceState'
+import { prepareSceneLayers } from '../workspace/sceneLayers'
 import { isEstimatedBuildingLayer, moveTarget, orderedLayers } from '../layers/layerTree'
 import type { CampusKey } from '../map/campuses'
 import { readMapView, saveMapView, type NavigationReading } from '../map/mapNavigation'
@@ -183,6 +183,7 @@ const refreshingCalibration = ref<{ id: string; revision: number } | null>(null)
 const blockedTilesAsset = computed(() => calibration.value?.id ?? refreshingCalibration.value?.id)
 const emptyOffsets = (): TilesCalibrationOffsets => ({ east: 0, north: 0, up: 0, yaw: 0, pitch: 0, roll: 0 })
 const calibrationOffsets = ref<Record<keyof TilesCalibrationOffsets, number | ''>>(emptyOffsets())
+const calibrationBrightness = ref(100)
 const calibrationMatrix = shallowRef<number[] | null>(null)
 const calibrationChanged = ref(false)
 const calibrationSaveReady = computed(() => !!calibrationMatrix.value && calibrationChanged.value)
@@ -237,7 +238,15 @@ function startCalibration(layer: MapLayer) {
     notice.value = calibrationNotice.value || '模型尚未就绪，暂时无法校准。'
     return
   }
+  calibrationBrightness.value = controller.getTilesCalibrationBrightness()
   previewCalibration()
+}
+
+function changeBrightness(percent: number) {
+  if (!calibration.value || calibrationBusy.value || !calibrationMatrix.value || !controller) return
+  controller.updateTilesCalibrationBrightness(percent)
+  calibrationBrightness.value = percent
+  calibrationChanged.value = controller.hasTilesCalibrationChanges()
 }
 
 function changeCalibration(key: keyof TilesCalibrationOffsets, value: number | '') {
@@ -698,15 +707,6 @@ async function restoreWorkspace(scene: SceneRecord | null, address: WorkspaceAdd
   temporal.paint()
   controller.resume()
 }
-function captureWorkspace(): WorkspaceCapture {
-  if (!controller) throw new Error('地图尚未就绪')
-  const camera = controller.getCamera()
-  const current_time = time.value || null
-  return { page: 'map', camera, time: current_time, resolution: resolution.value, run_id: null,
-    scene: { name: sceneRecord.value?.name ?? '地图画面', camera, current_time, run_id: null,
-      layers: captureLayers(viewLayers.value.filter(layer => layer.map_attached ?? layer.attached)), network: null, origin: null, destination: null,
-      blocked_edges: [], params: { mode: 'car' }, seed: 0 } }
-}
 watch(() => props.recovery, async () => {
   await Promise.all(viewLayers.value.filter(layer => layer.attached && layer.status === 'error').map(async layer => {
     const visible = layer.visible
@@ -726,8 +726,8 @@ function captureView() {
   if (!controller) throw new Error('地图尚未就绪')
   return { camera: controller.getCamera(), region: selectedRegion.value }
 }
-defineExpose({ captureView, home, clearScene, restoreWorkspace, captureWorkspace, cancelRestore, blockedTilesAsset, showTaskLayers, showBuildingLayers,
-  isReady: () => !!controller, canCapture: () => !!controller && !blockedTilesAsset.value })
+defineExpose({ captureView, home, clearScene, restoreWorkspace, cancelRestore, blockedTilesAsset, showTaskLayers, showBuildingLayers,
+  isReady: () => !!controller })
 </script>
 
 <template>
@@ -839,7 +839,8 @@ defineExpose({ captureView, home, clearScene, restoreWorkspace, captureWorkspace
       :layers="poiLayers" :layer="poiDraft.layer" :object="poiDraft.object" :coordinates="poiDraft.coordinates"
       @pick="pickPoiPosition" @cancel="cancelPoi()" @saved="savePoi" @refresh="cancelPoi(); emit('refresh')" /></Transition>
     <Transition name="floating-panel"><TilesCalibrationPanel v-if="calibration" class="model-calibration" :name="calibration.layer.name" :offsets="calibrationOffsets"
-      :busy="calibrationBusy" :ready="!!calibrationMatrix" :save-ready="calibrationSaveReady" :can-pick="canPickCalibrationPivot"
+      :brightness="calibrationBrightness" @brightness="changeBrightness"
+:busy="calibrationBusy" :ready="!!calibrationMatrix" :save-ready="calibrationSaveReady" :can-pick="canPickCalibrationPivot"
       :message="calibrationNotice" :error="calibrationError"
       @change="changeCalibration" @pick="pickCalibrationPivot" @cancel="cancelCalibration" @save="publishCalibration" /></Transition>
     <div class="map-bottom-controls">

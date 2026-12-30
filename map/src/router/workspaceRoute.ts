@@ -6,4 +6,5 @@ export function readWorkspacePage(hash: string): WorkspacePage {
 }
 
 export const isFloodRoute = (hash: string) => /^#\/simulation\/flood\/?(?:\?.*)?$/.test(hash)
+export const isUrbanRepresentationRoute = (hash: string) => /^#\/simulation\/urban-representation\/?(?:\?.*)?$/.test(hash)
 export const isOemRoute = (hash: string) => /^#\/simulation\/oem(?:[/?]|$)/.test(hash)
