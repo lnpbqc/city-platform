@@ -38,6 +38,7 @@ export interface LayerRecord extends TilesPlacement {
   building_display?: 'model' | 'heatmap'
   origin?: 'ordinary' | 'simulation'
   task_id?: string | null
+  task_name?: string | null
   display_summary?: DisplaySummary | null
   id: string
   name: string

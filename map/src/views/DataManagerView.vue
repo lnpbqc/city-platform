@@ -20,6 +20,7 @@ import AssetReferences from '../components/data/AssetReferences.vue'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import ManagementTree from '../components/data/ManagementTree.vue'
 import OemOperations from '../oem/OemOperations.vue'
+import { buildingTaskPath } from '../router/workspaceRoute'
 
 const props = defineProps<{
   active: boolean
@@ -50,7 +51,9 @@ const kind = ref('all')
 const source = ref('all')
 const treeRevision = ref(0)
 const focusedTask = ref('')
-const focusedTaskName = computed(() => props.layers.find(layer => layer.task_id === focusedTask.value)?.group_name ?? focusedTask.value.slice(0, 8))
+const focusedBuildingName = ref<string>()
+const focusedTaskLayer = computed(() => props.layers.find(layer => layer.task_id === focusedTask.value))
+const focusedTaskName = computed(() => focusedBuildingName.value ?? focusedTaskLayer.value?.group_name ?? focusedTaskLayer.value?.task_name ?? focusedTask.value.slice(0, 8))
 const recordTreeQuery = ref<Record<string, string>>({}), assetTreeQuery = ref<Record<string, string>>({})
 const savedFilters: Record<string, Record<string, string>> = {}
 const status = ref('')
@@ -178,14 +181,26 @@ function showScene(id: string) {
   changeTab('scenes')
 }
 
-function showTaskLayers(id: string) {
-  changeTab('records'); focusedTask.value = id; query.value = ''; kind.value = 'all'; source.value = 'all'; updateTreeQuery()
+function showTaskLayers(id: string, buildingName?: string) {
+  changeTab('records'); focusedTask.value = id; focusedBuildingName.value = buildingName
+  query.value = ''; kind.value = 'all'; source.value = 'all'; updateTreeQuery()
+}
+function renameFocusedBuildingTask(id: string, name: string) {
+  if (focusedTask.value === id) focusedBuildingName.value = name
+}
+function clearFocusedTask() {
+  focusedTask.value = ''
+  focusedBuildingName.value = undefined
+  updateTreeQuery()
+}
+function clearFocusedBuildingTask(id: string) {
+  if (focusedTask.value === id) clearFocusedTask()
 }
 function showAsset(id: string) {
   changeTab('assets')
   void openDetail(id)
 }
-defineExpose({ showTaskLayers, showAsset })
+defineExpose({ showTaskLayers, renameFocusedBuildingTask, clearFocusedBuildingTask, showAsset })
 
 watch(
   [() => props.active, () => props.recovery, () => props.revision],
@@ -369,7 +384,11 @@ watch(
         </div>
         <p v-if="tab !== 'scenes' && message" class="notice success" role="status">{{ message }}</p>
 
-        <div v-if="tab === 'records' && focusedTask" class="notice success">当前任务：{{ focusedTaskName }}<button @click="focusedTask = ''; updateTreeQuery()">显示全部任务</button></div>
+        <div v-if="tab === 'records' && focusedTask" class="notice success">
+          当前任务：{{ focusedTaskName }}
+          <a v-if="focusedBuildingName" :href="buildingTaskPath(focusedTask)">返回任务</a>
+          <button @click="clearFocusedTask">显示全部任务</button>
+        </div>
         <OemOperations :active="active" @changed="refreshAll" />
         <section v-show="tab === 'records'" id="record-panel" role="tabpanel" aria-labelledby="record-tab">
           <ManagementTree kind="layers" :active="active && tab === 'records'" :query="recordTreeQuery" :revision="revision + recovery + treeRevision" :layers="layers"

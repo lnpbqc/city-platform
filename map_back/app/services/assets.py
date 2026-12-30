@@ -300,11 +300,14 @@ def published_files(asset: Asset, entry_url: str | None = None):
             raise ValueError("资产入口与目录标识不一致")
         root = version_directory(identity, version)
         return root, inventory_directory(root), entry
-    files = inventory(FILES_DIR, asset.id)
     parts = local_parts(entry_url) if entry_url else None
     if parts and parts[0] != asset.id:
         raise ValueError("资产入口与目录标识不一致")
-    return directory(FILES_DIR, asset.id), files, parts[1] if parts else ""
+    root = directory(FILES_DIR, asset.id)
+    if parts and asset.original_name == 'buildings.geojson' and is_building_asset(asset):
+        entry = version_file(root, parts[1])
+        return root, [{"path": parts[1], "size": entry.stat().st_size}], parts[1]
+    return root, inventory_directory(root), parts[1] if parts else ""
 
 
 def published_location(asset: Asset, entry_url: str):

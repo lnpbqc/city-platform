@@ -1,8 +1,9 @@
 import type { MapLayer } from './types'
 
 const categories = ['底图', '建筑', '道路', 'POI', '水体', '专题', '仿真结果']
+export const BUILDING_LAYER_CATEGORY = '建筑轮廓与高度估计'
 export function isEstimatedBuildingLayer(layer: Pick<MapLayer, 'category' | 'type' | 'source'>) {
-  return layer.type === 'geojson' && layer.category === '建筑轮廓与高度' && layer.source.endsWith(' · RS3DAda')
+  return layer.type === 'geojson' && [BUILDING_LAYER_CATEGORY, '建筑轮廓与高度'].includes(layer.category) && layer.source.endsWith(' · RS3DAda')
 }
 
 export function layerOrigin(layer: Pick<MapLayer, 'group_id' | 'origin'>): 'ordinary' | 'simulation' {

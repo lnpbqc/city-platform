@@ -8,11 +8,13 @@ export function captureSize(width: number, height: number) {
   const pixels = width * height
   return { pixels, warning: pixels > 16_000_000, blocked: pixels > 64_000_000 }
 }
-export function nestedThematicGroups<T extends { group_id?: string | null; group_name?: string | null; visible: boolean }>(layers: T[]) {
-  return [...new Set(layers.map(layer => layer.group_id).filter(Boolean))].map(id => {
-    const members = layers.filter(layer => layer.group_id === id)
+export function nestedThematicGroups<T extends { group_id?: string | null; group_name?: string | null; visible: boolean }>(
+  layers: T[], groupId = (layer: T) => layer.group_id, groupName = (layer: T) => layer.group_name,
+) {
+  return [...new Set(layers.map(groupId).filter(Boolean))].map(id => {
+    const members = layers.filter(layer => groupId(layer) === id)
     const count = members.filter(layer => layer.visible).length
-    return { id: id!, name: members[0]?.group_name ?? '未命名区域组', layers: members,
+    return { id: id!, name: groupName(members[0]!) ?? '未命名区域组', layers: members,
       visibility: count === 0 ? false : count === members.length ? true : 'mixed' as const }
   })
 }

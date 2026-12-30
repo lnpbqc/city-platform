@@ -22,7 +22,7 @@ os.environ.update({
 
 from app.database import FILES_DIR, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Asset, Bookmark, BuiltinLayerState, Layer, Run, Scene  # noqa: E402
+from app.models import Asset, Bookmark, BuildingJob, BuildingTask, BuiltinLayerState, Layer, Run, Scene  # noqa: E402
 from app.models import OemTask, OemBatch, OemPublication, ThematicGroup, OemOperation
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -54,6 +54,8 @@ def client():
             session.query(Run).delete()
             session.query(Scene).delete()
             session.query(BuiltinLayerState).delete()
+            session.query(BuildingJob).delete()
+            session.query(BuildingTask).delete()
             session.query(Asset).delete()
             session.commit()
         yield test_client
@@ -69,5 +71,7 @@ def client():
         session.query(Bookmark).delete()
         session.query(Layer).delete()
         session.query(BuiltinLayerState).delete()
+        session.query(BuildingJob).delete()
+        session.query(BuildingTask).delete()
         session.query(Asset).delete()
         session.commit()

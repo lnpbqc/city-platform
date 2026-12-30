@@ -48,18 +48,18 @@ interface WorkspaceView {
   isReady: () => boolean
   cancelRestore: () => void
 }
-const mapView = ref<WorkspaceView & { home: () => void; clearScene: () => void; captureView: () => MapView; blockedTilesAsset?: string; showTaskLayers: (id: string) => void; showBuildingLayers: () => void }>()
+const mapView = ref<WorkspaceView & { home: () => void; clearScene: () => void; captureView: () => MapView; blockedTilesAsset?: string; showTaskLayers: (id: string) => void; showBuildingLayers: (taskId?: string) => void }>()
 const dataView = ref<InstanceType<typeof DataManagerView>>()
 const pendingTaskView = ref('')
-const pendingBuildingView = ref(false)
+const pendingBuildingView = ref<{ taskId?: string }>()
 const readyRevision = ref(0)
 watch([mapView, readyRevision, pendingTaskView, pendingBuildingView], () => {
   if (pendingTaskView.value && mapView.value?.isReady()) {
     mapView.value.showTaskLayers(pendingTaskView.value); pendingTaskView.value = ''
   }
   if (pendingBuildingView.value && mapView.value?.isReady()) {
-    mapView.value.showBuildingLayers()
-    pendingBuildingView.value = false
+    mapView.value.showBuildingLayers(pendingBuildingView.value.taskId)
+    pendingBuildingView.value = undefined
   }
 })
 const recovery = ref(0)
@@ -146,7 +146,17 @@ function navigate(value: WorkspacePage) {
   if (value === 'map' && mapSceneActive.value) void leaveMapScene()
 }
 function viewTaskLayers(id: string) { pendingTaskView.value = id; navigate('map') }
-async function manageTaskLayers(id: string) { navigate('data'); await nextTick(); dataView.value?.showTaskLayers(id) }
+async function manageTaskLayers(id: string, buildingName?: string) { navigate('data'); await nextTick(); dataView.value?.showTaskLayers(id, buildingName) }
+function onBuildingTaskRenamed(id: string, name: string) {
+  dataView.value?.renameFocusedBuildingTask(id, name)
+  statsRevision.value++
+  void refreshCatalog()
+}
+function onBuildingTaskDeleted(id: string) {
+  dataView.value?.clearFocusedBuildingTask(id)
+  statsRevision.value++
+  void refreshCatalog()
+}
 async function viewBuildingAsset(id: string) { navigate('data'); await nextTick(); dataView.value?.showAsset(id) }
 function addressChanged() {
   cancelAddressRestore()
@@ -219,7 +229,7 @@ async function viewBuildingLayer(id: string) {
   if (!layers.value.some(layer => layer.id === id)) await refreshCatalog()
   const layer = layers.value.find(item => item.id === id)
   if (!layer) { notify('图层暂时无法加载，请刷新图层目录'); return }
-  pendingBuildingView.value = true
+  pendingBuildingView.value = { taskId: layer.task_id ?? undefined }
   join(layer)
 }
 function join(layer: MapLayer) {
@@ -361,7 +371,8 @@ addressChanged()
     <OemWorkspace v-if="simulationVisited" v-show="page === 'simulation' && oemActive"
       :active="page === 'simulation' && oemActive" :backend="backend" @published="statsRevision++; refreshCatalog()" @view-task="viewTaskLayers" @manage-task="manageTaskLayers" />
     <BuildingWorkspace v-if="page === 'simulation' && buildingsActive" :layers="layers"
-      @published="statsRevision++; refreshCatalog()" @view-layer="viewBuildingLayer" @view-asset="viewBuildingAsset" />
+      @published="statsRevision++; refreshCatalog()" @task-renamed="onBuildingTaskRenamed" @task-deleted="onBuildingTaskDeleted"
+      @manage-task="manageTaskLayers" @view-layer="viewBuildingLayer" @view-asset="viewBuildingAsset" />
     <DrainageWorkspace v-if="drainageVisited" v-show="page === 'simulation' && drainageActive"
       :active="page === 'simulation' && drainageActive" :backend="backend" :layers="layers" :initial-camera="drainageCamera" />
     <WorkspaceHeader

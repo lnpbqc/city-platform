@@ -17,6 +17,7 @@ class LayerCatalogOutput(BaseModel):
     building_display: Literal['model', 'heatmap'] = 'model'
     origin: str = 'ordinary'
     task_id: str | None = None
+    task_name: str | None = None
     display_summary: dict[str, int] | None = None
     render: dict | None = None
     id: str

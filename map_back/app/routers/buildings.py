@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, Header, UploadFile
 from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, ConfigDict, Field
 from rasterio.errors import RasterioError
 
 from app.database import STORAGE_DIR
@@ -16,6 +17,7 @@ from app.services.oem.capture import write_capture
 from app.services.oem.images import inspect, pixels, place_image, png, preview_image, write_registered_image
 
 router = APIRouter(prefix='/api/buildings/jobs')
+task_router = APIRouter(prefix='/api/buildings/tasks')
 RequestKey = Annotated[str | None, Header(alias='Idempotency-Key', max_length=200)]
 
 
@@ -25,9 +27,38 @@ def staging():
     return TemporaryDirectory(prefix='building-input-', dir=root)
 
 
+class BuildingTaskInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra='forbid')
+    name: str = Field(min_length=1, max_length=120)
+
+
+@task_router.get('')
+def tasks(session: SessionDep):
+    return [jobs.task_document(task) for task in jobs.list_tasks(session)]
+
+
+@task_router.post('', status_code=201)
+def create_task(body: BuildingTaskInput, session: SessionDep):
+    return jobs.task_document(jobs.create_task(session, body.name))
+
+
+@task_router.patch('/{identity}')
+def rename_task(identity: str, body: BuildingTaskInput, session: SessionDep):
+    task = jobs.get_task(session, identity, for_update=True)
+    task.name = body.name
+    session.commit()
+    return jobs.task_document(task)
+
+
+@task_router.delete('/{identity}', status_code=204)
+def delete_task(identity: str, session: SessionDep):
+    jobs.delete_task(session, identity)
+    return Response(status_code=204)
+
+
 @router.get('')
-def recent(session: SessionDep):
-    return [jobs.document(job) for job in jobs.recent_jobs(session)]
+def recent(session: SessionDep, task_id: str | None = None):
+    return [jobs.document(job) for job in jobs.recent_jobs(session, task_id)]
 
 
 def stage_upload(work, image):
@@ -68,23 +99,27 @@ def placement_preview(image: Annotated[UploadFile, File()], placement: Annotated
 
 @router.post('/capture', status_code=201)
 def capture(session: SessionDep, manifest: Annotated[str, Form()],
-            tiles: Annotated[list[UploadFile], File(alias='files')], idempotency_key: RequestKey = None,
+            tiles: Annotated[list[UploadFile], File(alias='files')], task_id: Annotated[str, Form()],
+            idempotency_key: RequestKey = None,
             footprints: UploadFile | None = None, footprint_asset_id: Annotated[str | None, Form()] = None,
             footprint_version: Annotated[str | None, Form()] = None):
+    jobs.get_task(session, task_id)
     with staging() as work:
         path = Path(work) / 'input.tif'
         try:
             write_capture(path, manifest, tiles)
         except (ValueError, TypeError, KeyError, OSError, RasterioError) as failure:
             raise ApiProblem(422, 'BUILDING_CAPTURE_INVALID', str(failure)) from failure
-        return jobs.document(jobs.submit(session, path, idempotency_key, footprints, footprint_asset_id, footprint_version))
+        return jobs.document(jobs.submit(session, path, idempotency_key, footprints, footprint_asset_id, footprint_version, task_id=task_id))
 
 
 @router.post('/upload', status_code=201)
 def upload(session: SessionDep, image: Annotated[UploadFile, File()],
+           task_id: Annotated[str, Form()],
            placement: Annotated[str, Form()] = '{}', idempotency_key: RequestKey = None,
-            footprints: UploadFile | None = None, footprint_asset_id: Annotated[str | None, Form()] = None,
-            footprint_version: Annotated[str | None, Form()] = None):
+           footprints: UploadFile | None = None, footprint_asset_id: Annotated[str | None, Form()] = None,
+           footprint_version: Annotated[str | None, Form()] = None):
+    jobs.get_task(session, task_id)
     with staging() as work:
         path = Path(work) / 'input.tif'
         try:
@@ -93,7 +128,7 @@ def upload(session: SessionDep, image: Annotated[UploadFile, File()],
             write_registered_image(path, original, info, geo)
         except (ValueError, OSError, RasterioError) as failure:
             raise ApiProblem(422, 'BUILDING_IMAGE_INVALID', str(failure)) from failure
-        return jobs.document(jobs.submit(session, path, idempotency_key, footprints, footprint_asset_id, footprint_version))
+        return jobs.document(jobs.submit(session, path, idempotency_key, footprints, footprint_asset_id, footprint_version, task_id=task_id))
 
 
 @router.get('/{identity}')
@@ -117,7 +152,7 @@ def retry(identity: str, session: SessionDep, idempotency_key: RequestKey = None
         return jobs.document(jobs.start(session, job))
     if job.status not in ('failed', 'cancelled'):
         raise ApiProblem(409, 'BUILDING_RETRY_CONFLICT', '只有失败或已取消的识别任务可以重试')
-    return jobs.document(jobs.submit(session, jobs.directory(job) / 'input.tif', idempotency_key))
+    return jobs.document(jobs.submit(session, jobs.directory(job) / 'input.tif', idempotency_key, task_id=job.task_id))
 
 
 @router.get('/{identity}/image')

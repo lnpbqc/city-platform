@@ -1,7 +1,7 @@
 import hashlib
 import json
 from contextlib import ExitStack, contextmanager
-from datetime import timezone
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import shutil
@@ -17,13 +17,9 @@ from rasterio.warp import transform_bounds
 from sqlalchemy import select
 
 from app.cruds.transactions import reserve_writer
-from app.database import FILES_DIR, STORAGE_DIR
+from app.database import STORAGE_DIR
 from app.errors import ApiProblem
-from app.models import Asset, BuildingJob, Layer, SpatialObject
-from app.schemas.layers import LayerInput, LayerOutput
-from app.services import layers
-from app.services.assets import lock_catalog
-from app.services.building_height import BUILDING_LAYER_CATEGORY, model_building_height
+from app.models import Asset, BuildingJob, BuildingTask, SpatialObject
 from app.services.geojson_snapshot import encode, feature_value
 from app.services.geojson_stream import features
 from app.services.spatial import parse_geometry
@@ -65,8 +61,49 @@ def get_job(session, identity):
     return job
 
 
-def recent_jobs(session):
-    return session.scalars(select(BuildingJob).order_by(BuildingJob.created_at.desc(), BuildingJob.id).limit(30))
+def get_task(session, identity, *, for_update=False):
+    if for_update:
+        reserve_writer(session)
+    task = session.get(BuildingTask, identity, with_for_update=for_update)
+    if task is None:
+        raise ApiProblem(404, 'BUILDING_TASK_NOT_FOUND', '建筑任务不存在')
+    return task
+
+
+def list_tasks(session):
+    return session.scalars(select(BuildingTask).order_by(BuildingTask.created_at.desc(), BuildingTask.id))
+
+
+def task_document(task):
+    return {'id': task.id, 'name': task.name, 'created_at': task_time(task).isoformat()}
+
+
+def create_task(session, name):
+    task = BuildingTask(id=str(uuid4()), name=name)
+    session.add(task)
+    session.commit()
+    return task
+
+
+def task_for_job(session, job):
+    if job.task_id:
+        return get_task(session, job.task_id, for_update=True)
+    task = BuildingTask(id=job.id, name='建筑任务 ' + task_time(job).astimezone(SHANGHAI).strftime('%Y-%m-%d %H:%M'),
+                        created_at=job.created_at)
+    session.add(task)
+    session.flush()
+    job.task_id = task.id
+    return task
+
+
+def recent_jobs(session, task_id=None):
+    statement = select(BuildingJob).order_by(BuildingJob.created_at.desc(), BuildingJob.id)
+    if task_id is not None:
+        get_task(session, task_id)
+        statement = statement.where(BuildingJob.task_id == task_id)
+    else:
+        statement = statement.limit(30)
+    return session.scalars(statement)
 
 
 def remote_request(method, path, **kwargs):
@@ -98,7 +135,8 @@ def task_time(job):
 
 def document(job, *, progress=None):
     prefix = f'/api/buildings/jobs/{job.id}'
-    return {'id': job.id, 'status': job.status, 'error': job.error, 'bounds': job.bounds,
+    return {'id': job.id, 'task_id': job.task_id, 'status': job.status, 'error': job.error, 'bounds': job.bounds,
+            'published': bool(job.task and job.id in job.task.published_job_ids),
             'mode': 'provided' if (directory(job) / 'footprints.geojson').is_file() else 'auto',
             'created_at': task_time(job).isoformat(),
             'image_url': prefix + '/image',
@@ -184,7 +222,7 @@ def prepare_footprints(session, path, bounds, upload, asset_id, version):
     path.write_bytes(data)
 
 
-def submit(session, path, key, footprints=None, footprint_asset_id=None, footprint_version=None):
+def submit(session, path, key, footprints=None, footprint_asset_id=None, footprint_version=None, *, task_id=None):
     with rasterio.open(path) as image:
         if max(image.width, image.height) > MAX_VALID_IMAGE_SIDE:
             valid = image.dataset_mask() != 0
@@ -204,15 +242,23 @@ def submit(session, path, key, footprints=None, footprint_asset_id=None, footpri
             for chunk in iter(lambda: data.read(1024 * 1024), b''):
                 combined.update(chunk)
             digest = combined.hexdigest()
-    identity = str(uuid5(NAMESPACE_URL, 'city:building-job:' + key) if key else uuid4())
+    scoped_key = f'{task_id}:{key}' if task_id else key
+    identity = str(uuid5(NAMESPACE_URL, 'city:building-job:' + scoped_key) if key else uuid4())
     reserve_writer(session)
+    task = get_task(session, task_id, for_update=True) if task_id else None
     job = session.get(BuildingJob, identity)
-    if job is not None and job.input_sha256 != digest:
+    if job is not None and (job.input_sha256 != digest or (task and job.task_id != task.id)):
         raise ApiProblem(409, 'BUILDING_REQUEST_CONFLICT', '幂等键已用于其他影像或轮廓')
     if job is None:
-        if session.get(Asset, identity) is not None:
-            raise ApiProblem(409, 'BUILDING_REQUEST_CONFLICT', '该任务已发布，请重新提交识别')
-        job = BuildingJob(id=identity, input_sha256=digest, bounds=bounds)
+        if session.get(Asset, identity) is not None or (task and identity in task.published_job_ids):
+            raise ApiProblem(409, 'BUILDING_REQUEST_CONFLICT', '该识别记录已发布，请重新提交识别')
+        job = BuildingJob(id=identity, task_id=task_id, input_sha256=digest, bounds=bounds, created_at=datetime.now(timezone.utc))
+        if task is None:
+            existing = session.get(BuildingTask, identity)
+            if existing:
+                job.task_id = existing.id
+            else:
+                task_for_job(session, job)
         folder = directory(job)
         folder.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, folder / 'input.tif')
@@ -259,24 +305,54 @@ def cancel(session, job):
 def delete(session, identity):
     with job_operation(identity, _deleting, (_using_job, _deleting)):
         job = get_job(session, identity)
-        if job.status in ACTIVE:
-            raise ApiProblem(409, 'BUILDING_JOB_BUSY', '请先取消识别或等待任务完成')
-        params = {'purge': 'true'}
-        if not job.remote_id:
-            params['idempotency_key'] = job.id
-        result = remote_request('DELETE', f'/v1/jobs/{job.remote_id or job.id}', params=params)
-        if not result.get('purged'):
-            raise ApiProblem(503, 'BUILDING_PURGE_UNAVAILABLE', '推理服务尚未清理任务，请更新推理服务或重试')
-        folder = directory(job)
-        if folder.resolve().parent != folder.parent.resolve():
-            raise ApiProblem(409, 'BUILDING_JOB_DIRECTORY', '任务目录无效')
-        try:
-            if folder.exists():
-                shutil.rmtree(folder)
-        except OSError as failure:
-            raise ApiProblem(503, 'BUILDING_PURGE_UNAVAILABLE', '暂时无法清理任务文件，请重试删除') from failure
+        folder = removable_job_folder(job)
+        purge_worker_job(job)
+        remove_job_folder(folder)
         session.delete(job)
         session.commit()
+
+
+def delete_task(session, identity):
+    task = get_task(session, identity, for_update=True)
+    records = list(session.scalars(select(BuildingJob).where(BuildingJob.task_id == identity).order_by(BuildingJob.id)))
+    with ExitStack() as operations:
+        for job in records:
+            operations.enter_context(job_operation(job.id, _deleting, (_using_job, _deleting)))
+        folders = [removable_job_folder(job) for job in records]
+        for job in records:
+            purge_worker_job(job)
+        for job, folder in zip(records, folders):
+            remove_job_folder(folder)
+            session.delete(job)
+        session.flush()
+        session.delete(task)
+        session.commit()
+
+
+def removable_job_folder(job):
+    if job.status in ACTIVE:
+        raise ApiProblem(409, 'BUILDING_JOB_BUSY', '请先取消识别或等待任务完成')
+    folder = directory(job)
+    if folder.resolve().parent != folder.parent.resolve():
+        raise ApiProblem(409, 'BUILDING_JOB_DIRECTORY', '任务目录无效')
+    return folder
+
+
+def purge_worker_job(job):
+    params = {'purge': 'true'}
+    if not job.remote_id:
+        params['idempotency_key'] = job.id
+    result = remote_request('DELETE', f'/v1/jobs/{job.remote_id or job.id}', params=params)
+    if not result.get('purged'):
+        raise ApiProblem(503, 'BUILDING_PURGE_UNAVAILABLE', '推理服务尚未清理任务，请更新推理服务或重试')
+
+
+def remove_job_folder(folder):
+    try:
+        if folder.exists():
+            shutil.rmtree(folder)
+    except OSError as failure:
+        raise ApiProblem(503, 'BUILDING_PURGE_UNAVAILABLE', '暂时无法清理任务文件，请重试删除') from failure
 
 
 def artifact(session, job):
@@ -294,53 +370,7 @@ def artifact(session, job):
 
 
 def publish(session, job, display='model'):
+    from app.services.building_publication import publish as publish_task
+
     with job_operation(job.id, _using_job, (_deleting,)):
-        if display == 'heatmap':
-            from app.services.building_heatmap import job_grid
-            if not job_grid(session, job)['building_count']:
-                raise ApiProblem(422, 'BUILDING_HEIGHT_EMPTY', '没有有效估高，无法发布高度热图')
-        return publish_result(session, job, display)
-
-
-def publish_result(session, job, display='model'):
-    path = artifact(session, job)
-    lock_catalog(session)
-    existing = session.scalar(select(Layer).where(Layer.asset_id == job.id, Layer.building_display == display))
-    if existing is not None:
-        return LayerOutput.model_validate(existing)
-    sibling = session.scalar(select(Layer).where(Layer.asset_id == job.id))
-    if sibling is not None:
-        from app.cruds.layers import next_layer_order
-        result = Layer(id=str(uuid4()), name=('高度热图 ' if display == 'heatmap' else '建筑轮廓 ') + task_time(job).astimezone(SHANGHAI).strftime('%Y-%m-%d %H:%M'),
-                       type=sibling.type, url=sibling.url, category=sibling.category, source=sibling.source,
-                       asset_id=sibling.asset_id, asset_version=sibling.asset_version, map_attached=True,
-                       building_display=display, map_opacity=.6 if display == 'heatmap' else 1,
-                       orderable=display == 'heatmap', map_order=next_layer_order(session))
-        session.add(result)
-        session.commit()
-        return LayerOutput.model_validate(result)
-    document = json.loads(path.read_bytes())
-    source = '已有轮廓' if (directory(job) / 'footprints.geojson').is_file() else 'SAMPolyBuild WHU-Mix'
-    if source != '已有轮廓' and any((feature.get('properties') or {}).get('footprint_model') == 'Pix2Poly WHU'
-                                for feature in document['features']):
-        source = 'Pix2Poly WHU'
-    body = LayerInput(name=('高度热图 ' if display == 'heatmap' else '建筑轮廓 ') + task_time(job).astimezone(SHANGHAI).strftime('%Y-%m-%d %H:%M'),
-                      type='geojson', url=f'/data-files/{job.id}/data.geojson',
-                      category=BUILDING_LAYER_CATEGORY, source=f'{source} · RS3DAda')
-    temporary = STORAGE_DIR / 'tmp'
-    temporary.mkdir(exist_ok=True)
-    with TemporaryDirectory(dir=temporary) as work:
-        content = Path(work)
-        for feature in document['features']:
-            geometry = feature.get('geometry') or {}
-            properties = feature.get('properties') or {}
-            height = model_building_height(geometry.get('type'), properties)
-            if height is not None:
-                properties['map_extrude_height_m'] = height
-                feature['properties'] = properties
-        (content / 'data.geojson').write_text(encode(document), encoding='utf-8')
-        session.info['upload'] = True
-        result = layers._publish_asset(session, body, job.id, content, FILES_DIR / job.id,
-                                      path.name, 'geojson', 'WGS84；候选建筑估高单位为米', None, lambda: None,
-                                      map_attached=True, building_display=display)
-        return LayerOutput.model_validate(result)
+        return publish_task(session, job, display)

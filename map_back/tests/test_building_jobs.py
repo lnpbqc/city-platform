@@ -1,6 +1,6 @@
 import io
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import httpx
@@ -50,9 +50,13 @@ def test_capture_and_registered_upload_use_the_building_job_service(client, monk
     polygon = {'type': 'Polygon', 'coordinates': [[[west, south], [east, north], [west, north], [west, south]]]}
     manifest = {'width': 8, 'height': 8, 'crs': 'EPSG:4326', 'bounds': extent, 'geometry': polygon,
                 'tiles': [{'x': 0, 'y': 0, 'width': 8, 'height': 8}]}
-    posted = client.post('/api/buildings/jobs/capture', data={'manifest': json.dumps(manifest)}, files=[('files', tile)])
+    task = client.post('/api/buildings/tasks', json={'name': '校园识别'}).json()['id']
+    capture_form = {'manifest': json.dumps(manifest)}
+    assert client.post('/api/buildings/jobs/capture', data=capture_form, files=[('files', tile)]).status_code == 422
+    capture_form['task_id'] = task
+    posted = client.post('/api/buildings/jobs/capture', data=capture_form, files=[('files', tile)])
     assert posted.status_code == 201, posted.text
-    assert posted.json()['status'] == 'queued'
+    assert posted.json()['status'] == 'queued' and posted.json()['task_id'] == task
     assert datetime.fromisoformat(posted.json()['created_at']).utcoffset() == timedelta(0)
 
     placement = {'mode': 'control_points', 'points': [
@@ -60,9 +64,13 @@ def test_capture_and_registered_upload_use_the_building_job_service(client, monk
         {'x': 8, 'y': 0, 'longitude': east, 'latitude': north},
         {'x': 0, 'y': 8, 'longitude': west, 'latitude': south},
     ]}
-    posted = client.post('/api/buildings/jobs/upload', data={'placement': json.dumps(placement)}, files={'image': tile})
+    upload_form = {'placement': json.dumps(placement)}
+    assert client.post('/api/buildings/jobs/upload', data=upload_form, files={'image': tile}).status_code == 422
+    assert client.post('/api/buildings/jobs/upload', data={**upload_form, 'task_id': str(uuid4())}, files={'image': tile}).status_code == 404
+    upload_form['task_id'] = task
+    posted = client.post('/api/buildings/jobs/upload', data=upload_form, files={'image': tile})
     assert posted.status_code == 201, posted.text
-    assert posted.json()['status'] == 'queued'
+    assert posted.json()['status'] == 'queued' and posted.json()['task_id'] == task
     assert len(submissions) == 2 and submissions[0] != submissions[1]
 
 
@@ -124,7 +132,8 @@ def test_completed_result_is_downloadable_and_publish_is_idempotent(client, monk
         return done
 
     monkeypatch.setattr(building_jobs, 'remote_request', request)
-    form = {'placement': json.dumps(placement)}
+    task = client.post('/api/buildings/tasks', json={'name': '校园建筑'}).json()['id']
+    form = {'placement': json.dumps(placement), 'task_id': task}
     files = {'image': ('test.png', data.getvalue(), 'image/png')}
     headers = {'Idempotency-Key': 'city-building-preview'}
     response = client.post('/api/buildings/jobs/upload', data=form, files=files, headers=headers)
@@ -141,9 +150,7 @@ def test_completed_result_is_downloadable_and_publish_is_idempotent(client, monk
     assert second.json()['id'] == layer['id']
     assert layer['source'] == 'SAMPolyBuild WHU-Mix · RS3DAda'
     assert layer['map_attached'] is True and layer['map_visible'] is True
-    created = datetime.fromisoformat(response.json()['created_at'])
-    local_time = created.astimezone(timezone(timedelta(hours=8)))
-    assert layer['name'] == '建筑轮廓 ' + local_time.strftime('%Y-%m-%d %H:%M')
+    assert layer['name'] == '建筑轮廓／白模'
     catalog = client.get('/api/layers/catalog', params={'campus': 'huangpu'}).json()
     entry = next(record for record in catalog if record['id'] == layer['id'])
     assert entry['map_attached'] is True and entry['map_visible'] is True
@@ -166,8 +173,9 @@ def test_completed_result_is_downloadable_and_publish_is_idempotent(client, monk
         return {node['name']: node for node in tree.json()['items']}
 
     simulation = asset_nodes()['仿真推演']
-    topic = asset_nodes(simulation['id'])['建筑轮廓与高度']
-    assert asset_nodes(topic['id'])[layer['name']]['record_id'] == asset_id
+    topic = asset_nodes(simulation['id'])['建筑轮廓与高度估计']
+    folder = asset_nodes(topic['id'])['校园建筑']
+    assert asset_nodes(folder['id'])['校园建筑']['record_id'] == asset_id
     assert client.get(f"/api/assets/{layer['asset_id']}/download").status_code == 200
     folder = building_jobs.STORAGE_DIR / 'building-jobs' / identity
     assert folder.is_dir()
@@ -202,7 +210,8 @@ def test_prepared_input_survives_outage_and_cancelled_job_can_retry(client, monk
         return {'id': 'test-worker', 'status': 'cancelled', 'error': ''}
 
     monkeypatch.setattr(building_jobs, 'remote_request', request)
-    response = client.post('/api/buildings/jobs/upload', data={'placement': json.dumps(placement)},
+    task = client.post('/api/buildings/tasks', json={'name': '重试识别'}).json()['id']
+    response = client.post('/api/buildings/jobs/upload', data={'placement': json.dumps(placement), 'task_id': task},
                            files={'image': ('test.png', data.getvalue(), 'image/png')})
     assert response.status_code == 503
     job = client.get('/api/buildings/jobs').json()[0]
@@ -212,7 +221,7 @@ def test_prepared_input_survives_outage_and_cancelled_job_can_retry(client, monk
     assert client.delete(route).json()['status'] == 'cancelled'
     assert client.get(route + '/artifacts').status_code == 409
     new_job = client.post(route + '/retry').json()
-    assert new_job['id'] != job['id'] and new_job['status'] == 'queued'
+    assert new_job['id'] != job['id'] and new_job['status'] == 'queued' and new_job['task_id'] == task
     assert attempts == [job['id'], job['id'], new_job['id']]
 
 
@@ -292,7 +301,8 @@ def test_supplied_file_layer_and_retry_use_frozen_footprints(client, monkeypatch
         return json.dumps(vector).encode()
 
     monkeypatch.setattr(building_jobs, 'remote_request', request)
-    form = {'manifest': json.dumps(manifest)}
+    task = client.post('/api/buildings/tasks', json={'name': '已有轮廓'}).json()['id']
+    form = {'manifest': json.dumps(manifest), 'task_id': task}
     files = {'files': tile, 'footprints': ('outline.geojson', json.dumps(vector))}
     headers = {'Idempotency-Key': 'footprint-test'}
     first = client.post(base + '/capture', data=form, files=files, headers=headers)
@@ -308,7 +318,7 @@ def test_supplied_file_layer_and_retry_use_frozen_footprints(client, monkeypatch
         {'x': 0, 'y': 8, 'longitude': w, 'latitude': s},
     ]}
     fields = {'footprint_asset_id': layer['asset_id'], 'footprint_version': layer['asset_version'],
-              'placement': json.dumps(placement)}
+              'placement': json.dumps(placement), 'task_id': task}
     result = client.post(base + '/upload', data=fields, files={'image': tile})
     assert result.status_code == 201, result.text
     assert inputs == [vector] * 3
@@ -330,13 +340,14 @@ def test_geotiff_upload_accepts_4096_pixels_and_rejects_4097(client, monkeypatch
         return {'id': 'larger-image', 'status': 'queued'}
 
     monkeypatch.setattr(building_jobs, 'remote_request', request)
+    task = client.post('/api/buildings/tasks', json={'name': '影像尺寸'}).json()['id']
     for width, status in [(4096, 201), (4097, 422)]:
         with MemoryFile() as memory:
             with memory.open(driver='GTiff', width=width, height=8, count=3, dtype='uint8',
                              crs='EPSG:3857', transform=from_origin(100, 200, 1, 1)) as image:
                 image.write(np.full((3, 8, width), 41, dtype=np.uint8))
             data = memory.read()
-        response = client.post('/api/buildings/jobs/upload', files={'image': ('test.tif', data, 'image/tiff')})
+        response = client.post('/api/buildings/jobs/upload', data={'task_id': task}, files={'image': ('test.tif', data, 'image/tiff')})
         assert response.status_code == status, response.text
         if status == 422:
             assert response.json()['code'] == 'BUILDING_IMAGE_TOO_LARGE'
@@ -347,7 +358,7 @@ def test_older_building_layer_uses_estimated_height_in_map_viewport(client):
     feature = {'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [ring]},
                'properties': {'model_height_estimate_m': 8.8}}
     data = {'type': 'FeatureCollection', 'features': [feature]}
-    for category, expected in [('建筑轮廓与高度', 8.8), ('自定义图层', None)]:
+    for category, expected in [('建筑轮廓与高度', 8.8), ('建筑轮廓与高度估计', 8.8), ('自定义图层', None)]:
         result = client.post('/api/layers/upload',
                              data={'name': '旧建筑成果', 'category': category, 'source': 'Pix2Poly WHU · RS3DAda', 'type': 'geojson'},
                              files={'file': ('old.geojson', json.dumps(data))})
@@ -388,7 +399,7 @@ def test_existing_building_result_belongs_to_its_simulation_topic(client):
 
     roots = children()
     topics = children(roots['仿真推演']['id'])
-    assert topics['建筑轮廓与高度']['count'] == 1
-    assert list(children(topics['建筑轮廓与高度']['id'])) == ['既有建筑推理成果']
+    assert topics['建筑轮廓与高度估计']['count'] == 1
+    assert list(children(topics['建筑轮廓与高度估计']['id'])) == ['既有建筑推理成果']
     ordinary_topics = children(roots['普通图层']['id'])
     assert list(children(ordinary_topics['建筑轮廓与高度']['id'])) == ['我的建筑数据']

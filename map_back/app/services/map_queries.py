@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.errors import ApiProblem
 from app.models import Asset, SpatialObject, TimeSeriesSnapshot
 from app.schemas.objects import ObjectFilters
-from app.services.building_height import BUILDING_LAYER_CATEGORY, model_building_height
+from app.services.building_height import BUILDING_LAYER_CATEGORIES, model_building_height
 from app.services.object_queries import _available, _conditions, referenced_layer_category
 from app.services.spatial import parse_bbox
 from app.services.display_rules import classify, point_cell, point_style, point_weight
@@ -202,7 +202,7 @@ def extruded_building(geometry_type, properties):
 
 def viewport(body: ViewportInput, session: Session):
     category = validate_reference(session,body)
-    building_layer = category == BUILDING_LAYER_CATEGORY
+    building_layer = category in BUILDING_LAYER_CATEGORIES
     temporal = session.scalar(select(TimeSeriesSnapshot.asset_id).where(
         TimeSeriesSnapshot.asset_id == body.asset_id, TimeSeriesSnapshot.asset_version == body.version,
         TimeSeriesSnapshot.document != {})) is not None

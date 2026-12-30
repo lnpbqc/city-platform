@@ -4,18 +4,19 @@ from sqlalchemy import and_
 
 from app.models import Asset, Layer
 
-BUILDING_LAYER_CATEGORY = '建筑轮廓与高度'
+BUILDING_LAYER_CATEGORY = '建筑轮廓与高度估计'
+BUILDING_LAYER_CATEGORIES = (BUILDING_LAYER_CATEGORY, '建筑轮廓与高度')
 MODEL_SOURCE_SUFFIX = ' · RS3DAda'
 BUILDING_ASSET_SOURCES = ('SAMPolyBuild WHU-Mix' + MODEL_SOURCE_SUFFIX,
                           'Pix2Poly WHU' + MODEL_SOURCE_SUFFIX, '已有轮廓' + MODEL_SOURCE_SUFFIX)
 
 
 def is_building_layer(layer):
-    return layer.type == 'geojson' and layer.category == BUILDING_LAYER_CATEGORY and layer.source.endswith(MODEL_SOURCE_SUFFIX)
+    return layer.type == 'geojson' and layer.category in BUILDING_LAYER_CATEGORIES and layer.source.endswith(MODEL_SOURCE_SUFFIX)
 
 
 def building_layer_filter():
-    return and_(Layer.type == 'geojson', Layer.category == BUILDING_LAYER_CATEGORY, Layer.source.endswith(MODEL_SOURCE_SUFFIX))
+    return and_(Layer.type == 'geojson', Layer.category.in_(BUILDING_LAYER_CATEGORIES), Layer.source.endswith(MODEL_SOURCE_SUFFIX))
 
 
 def is_building_asset(asset):

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { buildingTaskPath } from '../../router/workspaceRoute'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Box, ChevronDown, ChevronRight, FileImage, FileJson, Folder, FolderOpen, Layers, ScanLine, LoaderCircle, Pencil, Trash2, MapPin, Info } from '@lucide/vue'
 import type { AssetRecord, LayerRecord, MapLayer } from '../../layers/types'
@@ -29,7 +30,11 @@ const registeredLayer = computed(() => asset.value && props.layers.find(layer =>
 const icon = computed(() => props.node.node_type === 'folder'
   ? props.node.scope.topic && !props.node.scope.task_id ? ScanLine : expanded.value ? FolderOpen : Folder
   : asset.value ? asset.value.type === '3dtiles' ? Box : asset.value.type === 'raster' ? FileImage : FileJson : Layers)
-const taskUrl = computed(() => props.node.scope.task_id ? `#/simulation/oem/${props.node.scope.task_id}/select` : '')
+const taskUrl = computed(() => {
+  const id = props.node.scope.task_id
+  if (!id || props.node.historical) return ''
+  return props.node.scope.topic === 'buildings' ? buildingTaskPath(id) : `#/simulation/oem/${id}/select`
+})
 const meta = computed(() => {
   if (asset.value) return `${asset.value.type === 'raster' ? '影像 / 栅格' : asset.value.type} · ${asset.value.reference_count} 处引用${props.node.historical ? ' · 历史保留资产' : ''}`
   if (layer.value) return layer.value.attached ? layer.value.visible ? '已加入 · 显示' : '已加入 · 隐藏' : '未加入地图'
@@ -64,14 +69,15 @@ onBeforeUnmount(() => abort?.abort())
       <div v-else class="leaf-label"><component :is="icon" :size="18" aria-hidden="true" /><span><UiTooltip :text="node.name"><strong>{{ node.name }}</strong></UiTooltip><small>{{ meta }}</small></span></div>
       <div v-if="node.node_type === 'layer' && layer" class="node-actions">
         <button :disabled="busy" @click="emit('join', layer)"><MapPin :size="14" />{{ layer.attached ? '在地图查看' : '加入地图' }}</button>
-        <a v-if="node.scope.task_id" :href="taskUrl"><ScanLine :size="14" />管理任务</a>
+        <a v-if="node.scope.topic === 'oem' && taskUrl" :href="taskUrl"><ScanLine :size="14" />管理任务</a>
         <ActionMenu v-else :label="`${node.name}更多操作`"><button :disabled="busy" @click="emit('edit', layer)"><Pencil :size="14" />调整分类 / 编辑</button><button class="danger" :disabled="busy" @click="emit('removeRecord', layer)"><Trash2 :size="14" />删除登记</button></ActionMenu>
       </div>
       <div v-else-if="asset" class="node-actions">
         <button @click="emit('detail', asset.id)"><Info :size="14" />详情</button>
         <ActionMenu :label="`${node.name}更多操作`"><button v-if="asset.origin !== 'simulation' && canRegisterAsset(asset)" :disabled="busy" @click="emit('register', asset)"><Layers :size="14" />登记为图层</button><button v-if="registeredLayer" :disabled="busy" @click="emit('edit', registeredLayer)"><Pencil :size="14" />调整分类</button><button class="danger" :disabled="busy || asset.protected" :title="asset.protected ? '内置资产文件受保护' : '删除资产受引用保护，不删除任务'" @click="emit('deleteAsset', asset)"><Trash2 :size="14" />删除资产</button></ActionMenu>
       </div>
-      <a v-else-if="node.scope.task_id && !node.scope.role && !node.scope.id && !node.historical" class="task-link" :href="taskUrl">管理任务</a>
+      <a v-else-if="taskUrl && !node.scope.role && !node.scope.id" class="task-link" :href="taskUrl"><FolderOpen :size="14" />管理任务</a>
+      <a v-else-if="node.scope.topic === 'buildings' && !node.scope.task_id" class="task-link" :href="buildingTaskPath()"><FolderOpen :size="14" />建筑任务列表</a>
     </div>
     <div v-if="error" role="alert" class="tree-error">{{ error }}<button @click="load()">重试</button></div>
     <ul v-if="node.node_type === 'folder' && expanded" role="group">

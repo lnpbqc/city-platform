@@ -210,6 +210,9 @@ h1 { margin: 0; font-size: clamp(22px, 2.2vw, 32px); font-weight: 680; }
 .topic-details-button:hover, .topic-details-button:focus-visible { background: #294665; color: #fff; }
 .topic-details-button[aria-expanded='true'] svg { transform: rotate(180deg); }
 .topic-enter { min-width: 80px; background: #2457d6; text-decoration: none; }
+.topic-enter::after { position: absolute; z-index: 1; inset: 0; content: ''; }
+.topic-enter:focus-visible::after { box-shadow: inset 0 0 0 2px #b5d4ff; }
+.topic-details-button, .topic-details { position: relative; z-index: 2; }
 .topic-enter:hover { background: #2d65f0; }
 .topic-actions :focus-visible, .topic-details:focus-visible { outline: 2px solid #b5d4ff; outline-offset: 3px; }
 .topic-details:focus-visible { outline-offset: -2px; }

@@ -216,8 +216,9 @@ export function useLayerCatalog(
             || layer.asset_id !== mapped.asset_id || layer.asset_version !== mapped.asset_version || contentChanged
           const calibratedUpdate = sourceChanged && mapped.tiles_calibrated && !!mapped.asset_id
             && mapped.asset_id === layer.asset_id
-          const thematicUpdate = !!mapped.group_id && mapped.group_id === layer.group_id
-            && mapped.asset_id === layer.asset_id
+          const thematicUpdate = mapped.asset_id === layer.asset_id
+            && (!!mapped.group_id && mapped.group_id === layer.group_id
+              || !!mapped.task_id && mapped.task_id === layer.task_id && !mapped.group_id)
           if (sourceChanged) {
             getController()?.remove(layer)
             // Campus changes rebind the shared default state; custom source edits require an explicit join.

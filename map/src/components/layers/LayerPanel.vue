@@ -22,7 +22,7 @@ import {
 import LayerItem from './LayerItem.vue'
 import ConfirmDialog from '../common/ConfirmDialog.vue'
 import type { MapLayer } from '../../layers/types'
-import { layerGroups, moveTarget, layerOrigin } from '../../layers/layerTree'
+import { BUILDING_LAYER_CATEGORY, isEstimatedBuildingLayer, layerGroups, moveTarget, layerOrigin } from '../../layers/layerTree'
 import { nestedThematicGroups } from '../../oem/oemState'
 const props = defineProps<{
   layers: MapLayer[]
@@ -61,9 +61,13 @@ function toggleBulk() { bulk.value = !bulk.value; selected.value = new Set() }
 const managedLayers = computed(() => props.layers.filter(layer => layer.id !== 'basemap' && layer.attached
   && layerOrigin(layer) === (props.filter === 'simulation' ? 'simulation' : 'ordinary')))
 const visibleLayers = computed(() => managedLayers.value.filter(layer =>
-  `${layer.name} ${layer.category} ${layer.group_name ?? ''}`.toLowerCase().includes(search.value.toLowerCase())))
+  `${layer.name} ${groupCategory(layer)} ${layer.task_name ?? layer.group_name ?? ''}`.toLowerCase().includes(search.value.toLowerCase())))
 function groupCategory(layer: MapLayer) {
-  return layer.group_id && props.filter === 'simulation' ? '遥感解译' : layer.category
+  if (layer.group_id && props.filter === 'simulation') return '遥感解译'
+  return isEstimatedBuildingLayer(layer) ? BUILDING_LAYER_CATEGORY : layer.category
+}
+function taskFolder(layer: MapLayer) {
+  return layer.group_id ?? (isEstimatedBuildingLayer(layer) && layer.task_id ? `building:${layer.task_id}` : null)
 }
 const groups = computed(() => {
   const rows = props.filter === 'simulation'
@@ -73,11 +77,11 @@ const groups = computed(() => {
   return rows.filter(group => group.layers.length).map(group => {
     const members = managedLayers.value.filter(layer => groupCategory(layer) === group.category)
     const count = members.filter(layer => layer.visible).length
-    return { ...group, regions: nestedThematicGroups(group.layers), visibility: count === 0 ? false : count === members.length ? true : 'mixed' as const }
+    return { ...group, regions: nestedThematicGroups(group.layers, taskFolder, layer => layer.task_name ?? layer.group_name), visibility: count === 0 ? false : count === members.length ? true : 'mixed' as const }
   })
 })
 function toggleRegionVisibility(id: string) {
-  const members = managedLayers.value.filter(layer => layer.group_id === id)
+  const members = managedLayers.value.filter(layer => taskFolder(layer) === id)
   const visible = !members.some(layer => layer.visible)
   for (const layer of members) if (layer.visible !== visible) emit('toggle', layer)
 }
@@ -98,8 +102,13 @@ function removeSelected() {
 watch([() => props.filter, search], () => { selected.value = new Set() })
 watch([() => props.focusTaskId, () => props.layers], () => {
   if (!props.focusTaskId) return
-  folded.value.delete('遥感解译')
-  for (const layer of props.layers) if (layer.task_id === props.focusTaskId && layer.group_id) folded.value.delete(`region:${layer.group_id}`)
+  for (const layer of props.layers) {
+    const folder = taskFolder(layer)
+    if (layer.task_id === props.focusTaskId && folder) {
+      folded.value.delete(groupCategory(layer))
+      folded.value.delete(`region:${folder}`)
+    }
+  }
 })
 watch(() => props.focusCategory, category => {
   if (category) {
@@ -180,7 +189,7 @@ function toggleGroup(category: string) {
             v-if="folded.has(group.category)"
             :size="14"
           /><ChevronDown v-else :size="14" /><ScanLine v-if="filter === 'simulation'" :size="15" aria-hidden="true" /><span>{{ group.category }}</span
-          ><span>{{ group.layers.length }} {{ filter === 'simulation' && group.regions.length ? '类' : '层' }}</span>
+          ><span>{{ group.layers.length }} {{ group.category === '遥感解译' && group.regions.length ? '类' : '层' }}</span>
         </button>
         <UiTooltip :text="group.visibility === 'mixed' ? '部分可见，点击隐藏整组' : group.visibility ? '隐藏整组' : '显示整组'">
           <button class="group-visibility icon-button" type="button"
@@ -193,7 +202,7 @@ function toggleGroup(category: string) {
         </UiTooltip>
         </div>
         <div v-if="!folded.has(group.category)">
-          <div v-for="layer in group.layers.filter(item => !item.group_id)" :key="layer.id" class="layer-select-row" :class="{ checked: selected.has(layer.id) }">
+          <div v-for="layer in group.layers.filter(item => !taskFolder(item))" :key="layer.id" class="layer-select-row" :class="{ checked: selected.has(layer.id) }">
           <input v-if="bulk" class="selection-checkbox" type="checkbox" :aria-label="`选择图层${layer.name}`" :checked="selected.has(layer.id)" @change="selectMembers([layer], ($event.target as HTMLInputElement).checked)" />
           <LayerItem
             :layer="layer"
@@ -217,7 +226,7 @@ function toggleGroup(category: string) {
               <input v-if="bulk" class="selection-checkbox" type="checkbox" :aria-label="`选择${region.name}任务匹配图层`" :checked="region.layers.every(layer => selected.has(layer.id))" :indeterminate="region.layers.some(layer => selected.has(layer.id)) && !region.layers.every(layer => selected.has(layer.id))" @change="selectMembers(region.layers, ($event.target as HTMLInputElement).checked)" />
               <button class="group-title" :aria-label="`折叠或展开${region.name}任务`" :aria-expanded="!folded.has(`region:${region.id}`)" @click="toggleGroup(`region:${region.id}`)">
                 <ChevronRight v-if="folded.has(`region:${region.id}`)" :size="14" /><ChevronDown v-else :size="14" />
-                <FolderOpen :size="15" aria-hidden="true" /><span>{{ region.name }}</span><span>{{ region.layers.length }} 类</span>
+                <FolderOpen :size="15" aria-hidden="true" /><span>{{ region.name }}</span><span>{{ region.layers.length }} {{ group.category === '遥感解译' ? '类' : '层' }}</span>
               </button>
               <button class="group-visibility icon-button" :aria-label="`${region.visibility ? '隐藏' : '显示'}${region.name}任务`" :aria-pressed="region.visibility" @click="toggleRegionVisibility(region.id)">
                 <Minus v-if="region.visibility === 'mixed'" :size="16" /><Eye v-else-if="region.visibility" :size="16" /><EyeOff v-else :size="16" />
@@ -230,6 +239,7 @@ function toggleGroup(category: string) {
                 :can-move-up="moveTarget(layers, layer, -1) !== null" :can-move-down="moveTarget(layers, layer, 1) !== null"
                 :ordering="ordering" :allow-calibration="false"
                 @toggle="emit('toggle', layer)" @load="emit('load', layer)" @locate="emit('locate', layer)"
+                @preview-building="emit('previewBuilding', layer)"
                 @remove="emit('remove', layer)" @opacity="emit('opacity', layer, $event)"
                 @road-max-level="emit('roadMaxLevel', layer, $event)" @move="emit('move', layer, $event)" /></div>
             </div>

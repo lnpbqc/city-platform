@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, Box, Check, Download, FileImage, FolderOpen, History, Layers, LocateFixed, Map, Minus, Navigation2, Pentagon, Plus, RefreshCw, ScanLine, Trash2, Upload, X } from '@lucide/vue'
+import { ArrowLeft, ArrowRight, Box, Check, Download, FileImage, FolderOpen, History, Layers, LocateFixed, Map, Minus, Navigation2, Pencil, Pentagon, Plus, RefreshCw, ScanLine, Trash2, Upload, X } from '@lucide/vue'
 import { v4 as randomUUID } from 'uuid'
 import type { FeatureCollection } from 'geojson'
 import { request } from '../api/api'
+import { BUILDING_LAYER_CATEGORY } from '../layers/layerTree'
+import { buildingTaskId, buildingTaskPath } from '../router/workspaceRoute'
 import { mapLayer, type LayerRecord, type MapLayer, type Selection } from '../layers/types'
 import { createMapController, type MapController } from '../map/mapController'
 import { readMapView } from '../map/mapNavigation'
@@ -16,10 +18,13 @@ import type { HeightHeatmap } from '../map/heightHeatmap'
 import MapLegend from '../components/map/MapLegend.vue'
 
 const props = defineProps<{ layers: MapLayer[] }>()
-const emit = defineEmits<{ published: []; viewLayer: [id: string]; viewAsset: [id: string] }>()
+const emit = defineEmits<{ published: []; taskRenamed: [id: string, name: string]; taskDeleted: [id: string]; manageTask: [id: string, name: string]; viewLayer: [id: string]; viewAsset: [id: string] }>()
 type Status = 'prepared' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+interface BuildingTask { id: string; name: string; created_at: string }
 interface Job {
   id: string
+  task_id: string
+  published: boolean
   mode: 'auto' | 'provided'
   status: Status
   error: string
@@ -30,8 +35,18 @@ interface Job {
 }
 const maxSelectionPixels = 4096
 const base = '/api/buildings/jobs'
+const taskBase = '/api/buildings/tasks'
 const labels: Record<Status, string> = { prepared: '待提交', queued: '等待推理', running: '识别中', succeeded: '识别完成', failed: '失败', cancelled: '已取消' }
 const host = ref<HTMLElement>()
+const tasks = ref<BuildingTask[]>([])
+const tasksLoading = ref(true)
+const taskEditor = ref<HTMLDialogElement>()
+const editingTask = ref<BuildingTask | null>(null)
+const taskName = ref('')
+const taskError = ref('')
+const savingTask = ref(false)
+const taskId = ref(buildingTaskId(window.location.hash))
+const activeTask = computed(() => tasks.value.find(task => task.id === taskId.value))
 const jobs = ref<Job[]>([]), current = ref<Job | null>(null)
 const inferenceProgress = computed(() => current.value?.status === 'running' ? current.value.progress : null)
 const jobStage = computed(() => {
@@ -60,7 +75,7 @@ const selection = ref<Selection | null>(null)
 const notice = ref(''), error = ref(''), busy = ref(false), drawing = ref(false)
 const published = ref<LayerRecord | null>(null)
 const publishedLayer = computed(() => current.value && (
-  props.layers.find(item => item.asset_id === current.value?.id && (item.building_display ?? 'model') === workMode.value)
+  props.layers.find(item => item.task_id === taskId.value && (item.building_display ?? 'model') === workMode.value)
     ?? (published.value?.building_display === workMode.value ? published.value : null)
 ))
 const taskTimeFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -73,6 +88,7 @@ function formatTaskTime(value: string) {
 const whitePreview = ref(false)
 const previewCount = ref<number | null>(null)
 const deleteTarget = shallowRef<Job | null>(null)
+const taskDeleteTarget = shallowRef<BuildingTask | null>(null)
 const deleteError = ref('')
 const deleteBusy = ref(false)
 const canDelete = computed(() => current.value !== null && !['queued', 'running'].includes(current.value.status))
@@ -149,7 +165,7 @@ async function showResult(job: Job, version: number, white = false) {
     heatmapData.value = grid
     if (!grid.building_count || !grid.bounds) return
     const preview = mapLayer({ id: `${job.id}-heatmap-preview`, type: 'geojson', url: '',
-      name: '高度热图', category: '建筑轮廓与高度', source: '模型估算', building_display: 'heatmap', map_opacity: heatOpacity.value })
+      name: '高度热图', category: BUILDING_LAYER_CATEGORY, source: '模型估算', building_display: 'heatmap', map_opacity: heatOpacity.value })
     preview.heightHeatmap = grid
     layer = preview
     await controller.load(preview)
@@ -173,7 +189,7 @@ async function showResult(job: Job, version: number, white = false) {
   }
   clearResult()
   previewUrl = URL.createObjectURL(new Blob([JSON.stringify(result)], { type: 'application/geo+json' }))
-  const preview = mapLayer({ id, type: 'geojson', url: previewUrl, name: '建筑轮廓预览', category: '建筑轮廓与高度', source: '模型估算' })
+  const preview = mapLayer({ id, type: 'geojson', url: previewUrl, name: '建筑轮廓预览', category: BUILDING_LAYER_CATEGORY, source: '模型估算' })
   if (white) {
     preview.color = '#dce6f3'
     preview.opacity = 0.8
@@ -193,6 +209,7 @@ async function showResult(job: Job, version: number, white = false) {
 }
 
 async function selectJob(job: Job) {
+  if (job.task_id !== taskId.value) return
   clearArea()
   const version = ++revision
   clearTimeout(timer)
@@ -246,7 +263,7 @@ async function previewFootprints() {
     } else {
       previewUrl = URL.createObjectURL(footprintFile.value!)
       layer = mapLayer({ id: 'footprint-input', name: '已有轮廓', type: 'geojson', url: previewUrl,
-        category: '建筑轮廓与高度', source: '上传文件' })
+        category: BUILDING_LAYER_CATEGORY, source: '上传文件' })
     }
     layer.color = '#0d9488'
     await controller.load(layer)
@@ -278,7 +295,7 @@ function clearArea() {
 
 async function selectArea() {
   const map = controller
-  if (!map || !ready.value) return
+  if (!activeTask.value || !map || !ready.value) return
   await act(async () => {
     clearArea()
     let imagery: ImagerySource
@@ -330,7 +347,8 @@ function lowerImageryLevel() {
 
 async function submitCapture() {
   await act(async () => {
-    if (!plan.value || captureLimit.value || !source || !ready.value) return
+    const task = activeTask.value
+    if (!task || !plan.value || captureLimit.value || !source || !ready.value) return
     captureAbort = new AbortController()
     const signal = captureAbort.signal
     captureProgress.value = { stage: '获取卫星瓦片', done: 0, total: plan.value.tiles.length }
@@ -341,6 +359,7 @@ async function submitCapture() {
       })
       signal.throwIfAborted()
       captureProgress.value = { stage: '上传影像并裁剪', done: null, total: null }
+      form.append('task_id', task.id)
       attachFootprints(form)
       job = await request<Job>(`${base}/capture`, { method: 'POST', body: form, signal, headers: { 'Idempotency-Key': captureKey } })
       signal.throwIfAborted()
@@ -363,10 +382,11 @@ async function chooseFile(event: Event) {
   const input = event.target as HTMLInputElement
   const selected = input.files?.[0]
   input.value = ''
-  if (!selected) return
+  const task = activeTask.value
+  if (!selected || !task) return
   await act(async () => {
     const info = await request<Pick<OemBatch, 'image_info' | 'image_url'>>(`${base}/inspect`, { method: 'POST', body: imageForm(selected) })
-    if (!alive) return
+    if (!alive || taskId.value !== task.id) return
     file = selected
     uploadKey = randomUUID()
     draft.value = { ...info, id: uploadKey }
@@ -378,10 +398,13 @@ function previewImage(value: ImagePlacement) {
 }
 
 async function confirmImage(value: ImagePlacement) {
-  const form = imageForm(file!, value)
+  const task = activeTask.value
+  if (!task || !file) return
+  const form = imageForm(file, value)
+  form.append('task_id', task.id)
   attachFootprints(form)
   const job = await request<Job>(`${base}/upload`, { method: 'POST', body: form, headers: { 'Idempotency-Key': uploadKey } })
-  if (!alive) return
+  if (!alive || taskId.value !== task.id) return
   draft.value = null
   file = undefined
   await selectJob(job)
@@ -432,8 +455,14 @@ async function deleteJob() {
 
 async function publish() {
   await act(async () => {
-    if (!current.value) return
-    published.value = await request<LayerRecord>(`${base}/${current.value.id}/publish?display=${workMode.value}`, { method: 'POST' })
+    const job = current.value
+    if (!job) return
+    const result = await request<LayerRecord>(`${base}/${job.id}/publish`, { method: 'POST' })
+    if (!alive) return
+    if (taskId.value === job.task_id && current.value?.id === job.id) {
+      published.value = result
+      remember({ ...job, published: true })
+    }
     emit('published')
   })
 }
@@ -445,8 +474,105 @@ async function toggleWhitePreview() {
 }
 
 async function loadJobs() {
-  const list = await request<Job[]>(base)
-  if (alive) jobs.value = list
+  const task = activeTask.value
+  if (!task) return
+  const list = await request<Job[]>(`${base}?task_id=${encodeURIComponent(task.id)}`)
+  if (alive && taskId.value === task.id) jobs.value = list
+}
+
+function openTaskEditor(task: BuildingTask | null = null) {
+  editingTask.value = task
+  taskName.value = task?.name ?? ''
+  taskError.value = ''
+  taskEditor.value?.showModal()
+}
+
+async function saveTask() {
+  const name = taskName.value.trim()
+  if (!name || name === editingTask.value?.name || savingTask.value) return
+  savingTask.value = true
+  taskError.value = ''
+  const target = editingTask.value
+  try {
+    const task = await request<BuildingTask>(target ? `${taskBase}/${target.id}` : taskBase, {
+      method: target ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+    })
+    if (!alive) return
+    taskEditor.value?.close()
+    if (target) {
+      tasks.value = tasks.value.map(item => item.id === task.id ? task : item)
+      emit('taskRenamed', task.id, task.name)
+    } else {
+      tasks.value = [task, ...tasks.value]
+      window.location.hash = buildingTaskPath(task.id)
+    }
+  } catch (failure) {
+    if (alive) taskError.value = message(failure)
+  } finally {
+    savingTask.value = false
+  }
+}
+
+function askDeleteTask(task: BuildingTask) {
+  deleteError.value = ''
+  taskDeleteTarget.value = task
+}
+
+async function deleteTask() {
+  const task = taskDeleteTarget.value
+  if (!task || deleteBusy.value) return
+  deleteBusy.value = true
+  deleteError.value = ''
+  try {
+    const response = await request<unknown>(`${taskBase}/${task.id}`, { method: 'DELETE' })
+    if (response !== undefined) throw new Error('请更新后端后再删除建筑任务')
+    if (!alive) return
+    taskDeleteTarget.value = null
+    if (taskId.value === task.id) window.location.hash = buildingTaskPath()
+    tasks.value = tasks.value.filter(item => item.id !== task.id)
+    emit('taskDeleted', task.id)
+  } catch (failure) {
+    if (alive) deleteError.value = message(failure)
+  } finally {
+    deleteBusy.value = false
+  }
+}
+
+async function openTask() {
+  if (!activeTask.value) {
+    controller?.setActive(false)
+    return
+  }
+  await nextTick()
+  if (!alive || !activeTask.value) return
+  initializeMap()
+  controller?.setActive(true)
+  controller?.resume()
+  await loadJobs()
+}
+
+function syncTask() {
+  const id = buildingTaskId(window.location.hash)
+  if (id === taskId.value) return
+  ++revision
+  clearTimeout(timer)
+  captureAbort?.abort()
+  clearArea()
+  clearResult()
+  draft.value = null
+  file = undefined
+  selection.value = null
+  current.value = null
+  jobs.value = []
+  published.value = null
+  deleteTarget.value = null
+  taskDeleteTarget.value = null
+  whitePreview.value = false
+  taskId.value = id
+  void controller?.setImageOverlay(null)
+  void openTask().catch(failure => {
+    if (alive && taskId.value === id) error.value = message(failure)
+  })
 }
 
 async function switchWorkMode(value: 'model' | 'heatmap') {
@@ -469,12 +595,12 @@ watch(heatOpacity, value => {
 })
 
 watch(draft, async value => {
-  controller?.setActive(!value)
-  if (!value) { await nextTick(); controller?.resume() }
+  controller?.setActive(!value && !!activeTask.value)
+  if (!value && activeTask.value) { await nextTick(); controller?.resume() }
 })
 
-onMounted(async () => {
-  if (!host.value) return
+function initializeMap() {
+  if (controller || !host.value) return
   controller = createMapController(host.value, picked => { selection.value = picked }, text => { notice.value = text }, undefined, undefined, {
     terrain: false,
     projectImageryUrl: import.meta.env.VITE_BUILDING_IMAGERY_URL,
@@ -482,29 +608,89 @@ onMounted(async () => {
   let camera
   try { camera = readMapView(localStorage)?.camera } catch { /* storage may be disabled */ }
   controller.setCamera(camera ?? { longitude: 113.5709, latitude: 23.3103, height: 1800, heading: 0, pitch: -Math.PI / 2, roll: 0, scene_mode: '3d' })
-  await act(loadJobs)
+}
+
+onMounted(() => {
+  window.addEventListener('hashchange', syncTask)
+  void act(async () => {
+    const list = await request<BuildingTask[]>(taskBase)
+    if (!alive) return
+    tasks.value = list
+    await openTask()
+  }).finally(() => { tasksLoading.value = false })
 })
-onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureAbort?.abort(); clearResult(); controller?.destroy() })
+onBeforeUnmount(() => {
+  window.removeEventListener('hashchange', syncTask)
+  alive = false; revision++; clearTimeout(timer); captureAbort?.abort(); clearResult(); controller?.destroy()
+})
 </script>
 
 <template>
-  <section class="building-workspace" aria-label="建筑轮廓与高度专题">
+  <section class="building-workspace" aria-label="建筑轮廓与高度估计专题">
     <header class="building-heading">
-      <a href="#/simulation"><ArrowLeft :size="16" />专题入口</a>
-      <h1>建筑轮廓与高度</h1>
-      <div class="mode-switch work-mode" role="group" aria-label="工作模式">
+      <a v-if="!activeTask" class="topic-back" href="#/simulation"><ArrowLeft :size="16" />专题入口</a>
+      <div class="heading-title">
+        <p v-if="activeTask" class="field-hint">{{ BUILDING_LAYER_CATEGORY }}</p>
+        <h1 :title="activeTask?.name">{{ activeTask?.name ?? BUILDING_LAYER_CATEGORY }}</h1>
+      </div>
+      <div v-if="activeTask" class="task-actions">
+        <a class="soft-button" :href="buildingTaskPath()"><FolderOpen :size="16" />切换任务</a>
+        <button class="soft-button" type="button" :disabled="!!draft" @click="openTaskEditor(activeTask)"><Pencil :size="15" />编辑名称</button>
+        <button class="soft-button" type="button" :disabled="busy || drawing || !!draft" @click="emit('manageTask', activeTask.id, activeTask.name)"><Layers :size="16" />管理成果</button>
+        <button class="soft-button remove-task" type="button" :disabled="busy || drawing || !!draft" @click="askDeleteTask(activeTask)"><Trash2 :size="15" />删除任务</button>
+      </div>
+      <div v-if="activeTask" class="mode-switch work-mode" role="group" aria-label="工作模式">
         <button :aria-pressed="workMode === 'model'" :disabled="busy || drawing || !!draft" @click="switchWorkMode('model')">建筑建模</button>
         <button :aria-pressed="workMode === 'heatmap'" :disabled="busy || drawing || !!draft" @click="switchWorkMode('heatmap')">高度热图</button>
       </div>
     </header>
 
     <p v-if="error" role="alert" class="building-error">{{ error }}</p>
-    <section v-if="draft" class="panel registration">
+    <section v-if="!activeTask" class="task-list" aria-labelledby="building-task-list-title">
+      <header class="task-list-heading">
+        <div>
+          <h2 id="building-task-list-title">建筑任务</h2>
+          <p>新建或选择任务后，可圈选地图范围或上传影像进行识别。</p>
+        </div>
+        <button class="primary-button" type="button" :disabled="tasksLoading || !!error" @click="openTaskEditor()"><Plus :size="16" />新建任务</button>
+      </header>
+      <p v-if="tasksLoading" class="task-empty" role="status">正在读取任务…</p>
+      <p v-else-if="!tasks.length && !error" class="task-empty"><FolderOpen :size="26" />暂无建筑任务</p>
+      <ul v-else class="task-links">
+        <li v-for="task in tasks" :key="task.id">
+          <span class="task-icon"><FolderOpen :size="20" /></span>
+          <div class="task-detail">
+            <strong :title="task.name">{{ task.name }}</strong>
+            <small>创建于 {{ formatTaskTime(task.created_at) }}</small>
+          </div>
+          <div class="task-actions">
+            <button class="soft-button" type="button" :aria-label="`编辑名称：${task.name}`" @click="openTaskEditor(task)"><Pencil :size="15" />编辑名称</button>
+            <button class="soft-button remove-task" type="button" :aria-label="`删除任务：${task.name}`" @click="askDeleteTask(task)"><Trash2 :size="15" />删除任务</button>
+            <a class="soft-button enter-task" :href="buildingTaskPath(task.id)" :aria-label="`进入任务：${task.name}`">进入任务<ArrowRight :size="15" /></a>
+          </div>
+        </li>
+      </ul>
+    </section>
+    <dialog ref="taskEditor" class="task-editor" aria-labelledby="building-task-editor-title" @cancel="savingTask && $event.preventDefault()">
+      <form @submit.prevent="saveTask">
+        <h2 id="building-task-editor-title">{{ editingTask ? '编辑任务名称' : '新建建筑任务' }}</h2>
+        <label for="building-task-name">任务名称</label>
+        <input id="building-task-name" v-model="taskName" required maxlength="120" autofocus :disabled="savingTask" />
+        <p v-if="taskError" role="alert" class="building-error">{{ taskError }}</p>
+        <footer>
+          <button type="button" class="soft-button" :disabled="savingTask" @click="taskEditor?.close()">取消</button>
+          <button type="submit" class="primary-button" :disabled="savingTask || !taskName.trim() || taskName.trim() === editingTask?.name">
+            {{ savingTask ? '保存中…' : editingTask ? '保存名称' : '创建并进入' }}
+          </button>
+        </footer>
+      </form>
+    </dialog>
+    <section v-if="draft && activeTask" class="panel registration">
       <button type="button" @click="draft = null; file = undefined"><ArrowLeft :size="16" />{{ workMode === 'heatmap' ? '返回高度热图' : '返回建模' }}</button>
       <OemImageRegistration :key="draft.id" :batch="draft" :active="true" :preview-image="previewImage" :confirm-image="confirmImage" />
     </section>
 
-    <div v-show="!draft" class="building-content">
+    <div v-if="activeTask || controller" v-show="activeTask && !draft" class="building-content">
       <aside class="building-sidebar" aria-label="建模设置与结果">
         <section v-if="workMode === 'model'" class="building-card setup-card">
           <h2>建模方式</h2>
@@ -580,7 +766,7 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
             <small class="field-hint">GeoTIFF、JPG 或 PNG</small>
           </template>
           <template v-else-if="imageSource === 'existing'">
-            <p v-if="!completedJobs.length" class="field-hint">暂无成功的估高任务，可圈选地图或上传影像生成。</p>
+            <p v-if="!completedJobs.length" class="field-hint">本任务暂无成功的估高记录，可圈选地图或上传影像生成。</p>
             <select v-else aria-label="选择已有估高结果" :value="current?.status === 'succeeded' ? current.id : ''" :disabled="busy" @change="event => act(async () => {
               const job = completedJobs.find(item => item.id === (event.target as HTMLSelectElement).value)
               if (job) await selectJob(job)
@@ -605,17 +791,17 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
 
         <section class="building-card history-card">
           <div class="card-heading">
-            <h2><History :size="16" />任务记录</h2>
-            <button class="icon-button" type="button" aria-label="刷新任务记录" title="刷新任务记录" :disabled="busy || drawing" @click="act(loadJobs)">
+            <h2><History :size="16" />识别记录</h2>
+            <button class="icon-button" type="button" aria-label="刷新识别记录" title="刷新识别记录" :disabled="busy || drawing" @click="act(loadJobs)">
               <RefreshCw :size="16" />
             </button>
           </div>
-          <p v-if="!jobs.length" class="field-hint">暂无任务</p>
-          <select v-else aria-label="选择建模任务" :value="current?.id || ''" :disabled="busy || drawing" @change="event => act(async () => {
+          <p v-if="!jobs.length" class="field-hint">暂无识别记录</p>
+          <select v-else aria-label="选择识别记录" :value="current?.id || ''" :disabled="busy || drawing" @change="event => act(async () => {
             const job = jobs.find(item => item.id === (event.target as HTMLSelectElement).value)
             if (job) await selectJob(job)
           })">
-            <option value="" disabled>选择任务</option>
+            <option value="" disabled>选择识别记录</option>
             <option v-for="job in jobs" :key="job.id" :value="job.id">{{ formatTaskTime(job.created_at) }} · {{ job.mode === 'provided' ? '已有轮廓' : '全自动' }} · {{ labels[job.status] }}</option>
           </select>
           <template v-if="current">
@@ -623,7 +809,7 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
               <p class="job-status" role="status" :data-status="current.status">{{ jobStage }}</p>
               <span v-if="previewCount !== null" class="field-hint">{{ previewCount }} 个轮廓</span>
               <button v-if="canDelete" class="task-delete" type="button" :disabled="busy || drawing" @click="askDelete">
-                <Trash2 :size="15" />删除任务
+                <Trash2 :size="15" />删除记录
               </button>
             </div>
             <div v-if="current.status === 'queued' || current.status === 'running'" class="job-progress">
@@ -656,8 +842,8 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
                   </button>
                 </div>
               </template>
-              <button v-else class="primary-button full" :disabled="busy || drawing || (workMode === 'heatmap' && !heatmapData?.building_count)" @click="publish">
-                <Layers :size="16" />发布图层并保存资产
+              <button v-if="!current.published || !publishedLayer" class="primary-button full" :disabled="busy || drawing" @click="publish">
+                <Layers :size="16" />发布到任务成果
               </button>
             </template>
           </template>
@@ -683,21 +869,52 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
         </div>
       </section>
     </div>
-    <ConfirmDialog v-if="deleteTarget" title="删除建筑任务？" confirm-label="删除任务"
+    <ConfirmDialog v-if="deleteTarget" title="删除建筑识别记录？" confirm-label="删除记录"
       :busy="deleteBusy" :error="deleteError" @close="deleteTarget = null" @confirm="deleteJob">
-      <p>移除任务记录、输入影像和识别文件。已发布的地图图层会保留。</p>
+      <p>移除识别记录、输入影像和识别文件。已发布的任务成果会保留。</p>
+    </ConfirmDialog>
+    <ConfirmDialog v-else-if="taskDeleteTarget" title="删除建筑任务？" confirm-label="删除任务"
+      :busy="deleteBusy" :error="deleteError" @close="taskDeleteTarget = null" @confirm="deleteTask">
+      <p>将删除「{{ taskDeleteTarget.name }}」及其识别记录、输入影像和识别文件。已发布的资产和图层会保留。</p>
     </ConfirmDialog>
   </section>
 </template>
 
 <style scoped>
-.work-mode { margin-left: auto; }
+.task-list { width: min(100%, 920px); align-self: center; min-height: 0; overflow: auto; scrollbar-width: none; padding: 6px 2px; }
+.task-list-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 0; }
+.task-list-heading h2, .task-editor h2 { margin: 0; font-size: 18px; font-weight: 650; }
+.task-list-heading p { margin: 5px 0 0; color: #475569; line-height: 1.5; }
+.task-links { padding: 0; margin: 0; list-style: none; display: grid; gap: 8px; }
+.task-links li { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid #d5dfeb; border-radius: 9px; background: #fff; transition: border-color .15s; }
+.task-links li:hover, .task-links li:focus-within { border-color: #9eb8e4; }
+.task-icon { display: grid; flex: 0 0 40px; height: 40px; place-items: center; border-radius: 8px; color: #1d4ed8; background: #edf3ff; }
+.task-detail { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.task-detail strong, .heading-title h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-detail small { color: #475569; }
+.task-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.task-actions .soft-button { padding-inline: 10px; white-space: nowrap; }
+.task-actions .enter-task { background: #edf3ff; color: #1d4ed8; }
+.task-actions .soft-button:hover:not(:disabled) { background: #e4edfd; border-color: #9eb8e4; }
+.task-actions .remove-task { color: #992b27; }
+.task-actions .remove-task:hover:not(:disabled) { background: #fef0ef; border-color: #e8b6b2; }
+.task-empty { display: grid; place-items: center; gap: 8px; margin: 0; padding: 42px 12px; border: 1px dashed #cbd5e1; border-radius: 9px; background: #f8faff; color: #475569; }
+.task-editor { width: min(420px, calc(100% - 28px)); padding: 20px; border: 1px solid #d5dfeb; border-radius: 10px; background: white; color: var(--text); box-shadow: 0 16px 44px #15274933; }
+.task-editor::backdrop { background: #17263a60; }
+.task-editor form { display: grid; gap: 8px; }
+.task-editor h2 { margin-bottom: 8px; }
+.task-editor input { width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; }
+.task-editor footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.task-editor footer .soft-button { min-width: 60px; }
 .heat-opacity { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .heat-opacity input { flex: 1; min-width: 40px; }
 .building-workspace { position: absolute; inset: 80px 16px 16px; display: flex; flex-direction: column; gap: 12px; color: var(--text); font-size: 14px; }
-.building-heading { display: flex; align-items: center; gap: 18px; padding: 0 4px; flex-shrink: 0; }
+.building-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 0 4px; flex-shrink: 0; }
+.heading-title { min-width: 0; }
+.heading-title p { margin: 0 0 2px; }
 .building-heading h1 { margin: 0; font-size: 20px; font-weight: 650; }
-.building-heading a { display: inline-flex; align-items: center; gap: 6px; color: #1d4ed8; white-space: nowrap; }
+.topic-back { display: inline-flex; align-items: center; gap: 6px; color: #1d4ed8; white-space: nowrap; }
+.building-heading .task-actions { margin-left: auto; }
 .building-content { flex: 1; min-height: 0; display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 12px; }
 .building-sidebar { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 12px; padding: 0 3px 2px 0; }
 .building-card { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 14px; border: 1px solid #d5dfeb; border-radius: 8px; background: white; }
@@ -714,7 +931,7 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
 .file-control span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-control input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: inherit; }
 .file-control.disabled { opacity: .6; cursor: not-allowed; }
-.building-workspace :is(button, select, a):focus-visible, .file-control:focus-within { outline: 2px solid #2563eb; outline-offset: 2px; }
+.building-workspace :is(button, input, select, a):focus-visible, .file-control:focus-within { outline: 2px solid #2563eb; outline-offset: 2px; }
 .footprint-input { display: grid; gap: 8px; }
 .footprint-input > label:not(.file-control), .field-hint, .next-step { color: #475569; font-size: 12px; line-height: 1.5; }
 .full { width: 100%; min-height: 40px; }
@@ -755,5 +972,10 @@ onBeforeUnmount(() => { alive = false; revision++; clearTimeout(timer); captureA
   .building-sidebar { display: contents; }
   .building-map { min-height: 52vh; order: 1; }
   .history-card { order: 2; }
+}
+@media (max-width: 560px) {
+  .building-heading .task-actions { margin-left: 0; }
+  .task-links li { flex-wrap: wrap; }
+  .task-links .task-actions { width: 100%; justify-content: flex-end; }
 }
 </style>

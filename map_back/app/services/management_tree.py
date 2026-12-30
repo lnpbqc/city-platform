@@ -8,7 +8,7 @@ from sqlalchemy import func, or_, select
 
 from app.cruds.transactions import reserve_writer
 from app.errors import ApiProblem
-from app.models import Asset, Layer, OemBatch, OemTask, ThematicGroup
+from app.models import Asset, BuildingTask, Layer, OemBatch, OemTask, ThematicGroup
 from app.services.assets import asset_record, delete_asset, references
 from app.services.building_height import BUILDING_LAYER_CATEGORY, building_asset_filter, building_layer_filter, is_building_asset
 from app.services.builtin_assets import RETIRED_ASSET_IDS
@@ -39,7 +39,8 @@ def scope_for(identity):
 def query_for(kind, scope, filters):
     if kind == 'layers':
         model = Layer
-        statement = select(Layer).outerjoin(ThematicGroup, Layer.group_id == ThematicGroup.id).outerjoin(Asset, Layer.asset_id == Asset.id)
+        statement = (select(Layer).outerjoin(ThematicGroup, Layer.group_id == ThematicGroup.id)
+                     .outerjoin(Asset, Layer.asset_id == Asset.id).outerjoin(BuildingTask, Layer.asset_id == BuildingTask.asset_id))
         oem = Layer.group_id.is_not(None)
         buildings = building_layer_filter()
         origin = or_(oem, buildings)
@@ -47,15 +48,15 @@ def query_for(kind, scope, filters):
             statement = statement.where(oem)
         elif scope.get('topic') == 'buildings':
             statement = statement.where(buildings)
-        task = ThematicGroup.task_id
-        search = (Layer.name, Layer.category, ThematicGroup.name)
+        task = func.coalesce(ThematicGroup.task_id, BuildingTask.id)
+        search = (Layer.name, Layer.category, ThematicGroup.name, BuildingTask.name)
         if filters.get('source') == 'local':
             statement = statement.where(Layer.asset_id.is_not(None), Asset.source_kind != 'external')
         elif filters.get('source') == 'external':
             statement = statement.where(or_(Layer.asset_id.is_(None), Asset.source_kind == 'external'))
     else:
         model = Asset
-        statement = select(Asset).where(Asset.id.not_in(RETIRED_ASSET_IDS))
+        statement = select(Asset).outerjoin(BuildingTask, Asset.id == BuildingTask.asset_id).where(Asset.id.not_in(RETIRED_ASSET_IDS))
         oem = Asset.origin == 'simulation'
         buildings = building_asset_filter()
         origin = or_(oem, buildings)
@@ -63,8 +64,8 @@ def query_for(kind, scope, filters):
             statement = statement.where(oem, ~buildings)
         elif scope.get('topic') == 'buildings':
             statement = statement.where(buildings)
-        task = Asset.oem_task_id
-        search = (Asset.name, Asset.original_name, Asset.id, Asset.oem_task_name)
+        task = func.coalesce(Asset.oem_task_id, BuildingTask.id)
+        search = (Asset.name, Asset.original_name, Asset.id, Asset.oem_task_name, BuildingTask.name)
         if scope.get('role'):
             statement = statement.where(Asset.oem_role == scope['role'])
         if filters.get('status'):
@@ -88,7 +89,9 @@ def query_for(kind, scope, filters):
             raise ApiProblem(422, 'VALIDATION_ERROR', 'from 不能晚于 to')
     if scope.get('origin'):
         statement = statement.where(origin if scope['origin'] == 'simulation' else ~origin)
-    if scope.get('task_id'):
+    if scope.get('task_id') == 'unassigned' and scope.get('topic') == 'buildings':
+        statement = statement.where(BuildingTask.id.is_(None))
+    elif scope.get('task_id'):
         statement = statement.where(task == scope['task_id'])
     if filters.get('task_id'):
         statement = statement.where(task == filters['task_id'])
@@ -126,6 +129,11 @@ def children(session, kind, parent, filters, page, page_size):
                 if session.get(OemTask, identity) is None:
                     title += ' · 历史保留资产'
                 folders.append((title, {**scope, 'task_id': identity}))
+    elif scope.get('topic') == 'buildings' and 'task_id' not in scope:
+        folders = [(name, {**scope, 'task_id': identity}) for identity, name in session.execute(
+            statement.with_only_columns(BuildingTask.id, BuildingTask.name).where(BuildingTask.id.is_not(None)).distinct())]
+        if folders and size(session, statement.where(BuildingTask.id.is_(None))):
+            folders.append(('历史未归档', {**scope, 'task_id': 'unassigned'}))
     elif scope.get('origin') == 'ordinary' and kind == 'layers' and 'category' not in scope:
         folders = [(category, {**scope, 'category': category}) for category in session.scalars(statement.with_only_columns(Layer.category).distinct())]
     elif scope.get('origin') == 'ordinary' and kind == 'assets' and 'asset_type' not in scope:
@@ -138,7 +146,8 @@ def children(session, kind, parent, filters, page, page_size):
             count = size(session, query_for(kind, child_scope, filters))
             if count or not scope:
                 nodes.append({'id': node_id(child_scope), 'name': name, 'node_type': 'folder', 'count': count, 'scope': child_scope,
-                    'historical': bool(child_scope.get('task_id') and session.get(OemTask, child_scope['task_id']) is None)})
+                    'historical': (child_scope.get('task_id') == 'unassigned' if child_scope.get('topic') == 'buildings'
+                                   else bool(child_scope.get('task_id') and session.get(OemTask, child_scope['task_id']) is None))})
         return {'items': nodes, 'total': len(nodes), 'page': 1, 'page_size': page_size}
     model = Layer if kind == 'layers' else Asset
     ordering = [Layer.class_id, Layer.created_at, Layer.id] if kind == 'layers' else [Asset.discovered_at.desc(), Asset.id]

@@ -35,7 +35,7 @@ import type { SceneRecord } from '../workspace/sceneTypes'
 import type { CameraState } from '../map/mapNavigation'
 import type { WorkspaceAddress } from '../router/workspaceState'
 import { prepareSceneLayers } from '../workspace/sceneLayers'
-import { isEstimatedBuildingLayer, moveTarget, orderedLayers } from '../layers/layerTree'
+import { BUILDING_LAYER_CATEGORY, isEstimatedBuildingLayer, moveTarget, orderedLayers } from '../layers/layerTree'
 import type { CampusKey } from '../map/campuses'
 import { readMapView, saveMapView, type NavigationReading } from '../map/mapNavigation'
 import type { TemporalContext } from '../temporal/temporalTypes'
@@ -98,13 +98,14 @@ function showTaskLayers(id: string) {
   const member = viewLayers.value.find(layer => layer.task_id === id && layer.attached)
   if (member) void controller?.locate(member)
 }
-async function showBuildingLayers() {
+async function showBuildingLayers(taskId = '') {
   filter.value = 'simulation'
   focusedTaskId.value = ''
   focusedLayerCategory.value = ''
   openLayers(true)
   await nextTick()
-  focusedLayerCategory.value = '建筑轮廓与高度'
+  focusedTaskId.value = taskId
+  focusedLayerCategory.value = BUILDING_LAYER_CATEGORY
 }
 const selection = ref<Selection | null>(null)
 const objectsOpen = ref(false)

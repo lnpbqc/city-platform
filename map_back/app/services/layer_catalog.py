@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.services.assets import check_published_entries, local_parts, lock_catalog, published_files
-from app.services.building_height import is_building_layer
+from app.services.building_height import BUILDING_LAYER_CATEGORY, is_building_layer
 from app.services.builtin_assets import BUILTIN_LAYERS, CAMPUS_KEYS, RETIRED_LAYER_IDS, builtin_asset_id, ensure_builtin_assets
 from app.errors import ApiProblem, logger
 from app.models import Asset, AssetVersion, BuiltinLayerState, Layer, ThematicGroup
@@ -108,13 +108,20 @@ def catalog_rows(session: Session, campus: Campus):
                        **(state.tiles_placements or {}).get(campus, {})})
     from app.services.assets import can_calibrate
 
+    from app.models import BuildingTask
+    building_tasks = {task.asset_id: task for task in session.scalars(
+        select(BuildingTask).where(BuildingTask.asset_id.is_not(None)))}
     for layer in session.scalars(select(Layer)):
+        building = is_building_layer(layer)
+        task = building_tasks.get(layer.asset_id) if building else None
         model = (session.get(AssetVersion, (layer.asset_id, layer.asset_version))
                  if layer.type == "3dtiles" and layer.asset_id and layer.asset_version else None)
         result.append({"id": layer.id, "name": layer.name, "building_display": layer.building_display,
-                       "origin": 'simulation' if layer.group_id or is_building_layer(layer) else 'ordinary',
-                       "task_id": session.get(ThematicGroup, layer.group_id).task_id if layer.group_id else None,
-                       "category": layer.category, "group_id": layer.group_id, "class_id": layer.class_id,
+                       "origin": 'simulation' if layer.group_id or building else 'ordinary',
+                       "task_id": session.get(ThematicGroup, layer.group_id).task_id if layer.group_id else task.id if task else None,
+                       "task_name": task.name if task else None,
+                       "category": BUILDING_LAYER_CATEGORY if building else layer.category,
+                       "group_id": layer.group_id, "class_id": layer.class_id,
                        "group_name": session.get(ThematicGroup, layer.group_id).name if layer.group_id else None,
                        "type": layer.type, "asset": {"asset_id": layer.asset_id, "version": layer.asset_version} if layer.asset_id else None,
                        "url": layer.url, "builtin": False, "campus": None, "source": layer.source,
