@@ -22,15 +22,20 @@ class TilesCalibrationInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     base_version: str = Field(min_length=1, max_length=32)
     base_revision: int = Field(ge=0, strict=True)
-    matrix: list[Annotated[float, Field(strict=True, allow_inf_nan=False)]] = Field(min_length=16, max_length=16)
+    matrix: list[Annotated[float, Field(strict=True, allow_inf_nan=False)]] | None = Field(default=None, min_length=16, max_length=16)
     mode: Literal["update", "copy"]
     name: Annotated[str, Field(min_length=1, max_length=120)] | None = None
-    terrain_anchor: TilesGroundAnchor
+    terrain_anchor: TilesGroundAnchor | None = None
+    brightness_percent: int | None = Field(default=None, ge=50, le=200, strict=True)
 
     @model_validator(mode="after")
-    def copy_requires_name(self):
+    def validate_changes(self):
         if self.mode == "copy" and not (self.name and self.name.strip()):
             raise ValueError("请为新资产填写名称")
+        if (self.matrix is None) != (self.terrain_anchor is None):
+            raise ValueError("调整位置时必须同时提供变换矩阵和地形锚点")
+        if self.matrix is None and self.brightness_percent is None:
+            raise ValueError("请调整模型位置、旋转或亮度")
         return self
 
 

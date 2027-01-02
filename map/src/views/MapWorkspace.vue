@@ -184,6 +184,7 @@ const refreshingCalibration = ref<{ id: string; revision: number } | null>(null)
 const blockedTilesAsset = computed(() => calibration.value?.id ?? refreshingCalibration.value?.id)
 const emptyOffsets = (): TilesCalibrationOffsets => ({ east: 0, north: 0, up: 0, yaw: 0, pitch: 0, roll: 0 })
 const calibrationOffsets = ref<Record<keyof TilesCalibrationOffsets, number | ''>>(emptyOffsets())
+const calibrationBrightness = ref(100)
 const calibrationMatrix = shallowRef<number[] | null>(null)
 const calibrationChanged = ref(false)
 const calibrationSaveReady = computed(() => !!calibrationMatrix.value && calibrationChanged.value)
@@ -238,7 +239,15 @@ function startCalibration(layer: MapLayer) {
     notice.value = calibrationNotice.value || '模型尚未就绪，暂时无法校准。'
     return
   }
+  calibrationBrightness.value = controller.getTilesCalibrationBrightness()
   previewCalibration()
+}
+
+function changeBrightness(percent: number) {
+  if (!calibration.value || calibrationBusy.value || !calibrationMatrix.value || !controller) return
+  controller.updateTilesCalibrationBrightness(percent)
+  calibrationBrightness.value = percent
+  calibrationChanged.value = controller.hasTilesCalibrationChanges()
 }
 
 function changeCalibration(key: keyof TilesCalibrationOffsets, value: number | '') {
@@ -831,6 +840,7 @@ defineExpose({ captureView, home, clearScene, restoreWorkspace, cancelRestore, b
       :layers="poiLayers" :layer="poiDraft.layer" :object="poiDraft.object" :coordinates="poiDraft.coordinates"
       @pick="pickPoiPosition" @cancel="cancelPoi()" @saved="savePoi" @refresh="cancelPoi(); emit('refresh')" /></Transition>
     <Transition name="floating-panel"><TilesCalibrationPanel v-if="calibration" class="model-calibration" :name="calibration.layer.name" :offsets="calibrationOffsets"
+      :brightness="calibrationBrightness" @brightness="changeBrightness"
       :busy="calibrationBusy" :ready="!!calibrationMatrix" :save-ready="calibrationSaveReady" :can-pick="canPickCalibrationPivot"
       :message="calibrationNotice" :error="calibrationError"
       @change="changeCalibration" @pick="pickCalibrationPivot" @cancel="cancelCalibration" @save="publishCalibration" /></Transition>

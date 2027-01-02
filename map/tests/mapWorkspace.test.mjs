@@ -48,6 +48,7 @@ function setup(options = {}) {
     setCamera(camera) { this.camera = camera; return true },
     flyToCamera(camera) { return options.fly ? options.fly(camera) : this.setCamera(camera) },
     beginTilesCalibration(_layer, callbacks) { this.calibration = callbacks; this.groundChanged = false; return true },
+    getTilesCalibrationBrightness() { return 100 },
     updateTilesCalibration(offsets) { this.offsets = { ...offsets }; return this.picking ? null : Object.values(offsets) },
     hasTilesCalibrationChanges() {
       return this.groundChanged || Object.entries(this.offsets).some(([key, value]) => key === 'yaw' ? value % 360 !== 0 : value !== 0)

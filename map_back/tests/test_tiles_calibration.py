@@ -43,6 +43,63 @@ def request_body(mode="update", revision=0, **changes):
             "terrain_anchor": {"longitude": 0.001, "latitude": 0.002, "height": 2950}, **changes}
 
 
+def test_brightness_only_preserves_placement_metadata_and_zip_contents(client):
+    root = {**ROOT, "extras": {"source": "原始数据"}}
+    files = {"tileset.json": json.dumps(root).encode(), "nested/model.glb": b"model"}
+    layer = upload(client, zip_data(files), "3dtiles", "模型.zip").json()
+    base = f"/api/assets/{layer['asset_id']}"
+    assert client.patch(f"/api/layers/catalog/{layer['id']}/map-state", json={
+        "tiles_height_offset_m": 17, "tiles_align_to_terrain": True,
+    }).status_code == 200
+    body = {"base_version": "1.0.0", "base_revision": 0, "mode": "update", "brightness_percent": 135}
+    before = client.get(base).json()
+    response = client.post(f"{base}/versions/calibrate", json=body)
+    assert response.status_code == 201, response.text
+    version = response.json()
+    assert version["revision"] == 1 and not version["tiles_calibrated"]
+    assert version["bounds"] == before["bounds"] and version["tiles_terrain_anchor"] is None
+    entry = client.get(layer["url"]).json()
+    assert entry == {**root, "extras": {"source": "原始数据", "city_platform_brightness_percent": 135}}
+    row = next(item for item in client.get("/api/layers/catalog").json() if item["id"] == layer["id"])
+    assert row["tiles_height_offset_m"] == 17 and row["tiles_align_to_terrain"]
+    assert row["tiles_revision"] == 1
+    assert client.post(f"{base}/versions/calibrate", json=body).status_code == 409
+    with ZipFile(io.BytesIO(client.get(f"{base}/download").content)) as package:
+        assert json.loads(package.read("tileset.json")) == entry
+        assert package.read("nested/model.glb") == b"model"
+
+
+def test_brightness_copy_preserves_calibrated_anchor_and_combines_with_transform(client):
+    layer, _ = prepare(client)
+    url = f"/api/assets/{layer['asset_id']}/versions/calibrate"
+    result = client.post(url, json=request_body(brightness_percent=150))
+    assert result.status_code == 201, result.text
+    original = client.get(layer["url"]).json()
+    assert original["root"]["transform"][12:15] == [6378147, 20, 30]
+    assert original["extras"]["city_platform_brightness_percent"] == 150
+    body = {"base_version": "1.0.0", "base_revision": 1, "mode": "copy", "name": "原亮度", "brightness_percent": 100}
+    response = client.post(url, json=body)
+    assert response.status_code == 201, response.text
+    copy = response.json()
+    assert copy["tiles_calibrated"] and copy["tiles_terrain_anchor"] == request_body()["terrain_anchor"]
+    saved = client.get(copy["entry_url"]).json()
+    assert saved["root"] == original["root"] and saved["extras"]["city_platform_brightness_percent"] == 100
+    assert client.get(layer["url"]).json() == original
+    assert client.post(url, json=request_body(revision=1)).status_code == 201
+    assert client.get(layer["url"]).json()["extras"] == original["extras"]
+
+
+def test_invalid_brightness_or_incomplete_placement_does_not_change_asset(client):
+    layer, original = prepare(client)
+    url = f"/api/assets/{layer['asset_id']}/versions/calibrate"
+    body = {"base_version": "1.0.0", "base_revision": 0, "mode": "update"}
+    for invalid in (49, 201, 100.5, "135", True, None):
+        assert client.post(url, json={**body, "brightness_percent": invalid}).status_code == 422
+    for key in ("matrix", "terrain_anchor"):
+        assert client.post(url, json={**body, "brightness_percent": 130, key: request_body()[key]}).status_code == 422
+    assert client.get(layer["url"]).content == original
+
+
 def test_update_replaces_original_manifests_and_both_downloads(client):
     layer, original = prepare(client)
     identity = layer["asset_id"]

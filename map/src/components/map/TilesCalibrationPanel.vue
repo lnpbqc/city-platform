@@ -5,6 +5,7 @@ import type { TilesCalibrationOffsets } from '../../map/tilesCalibrationTypes'
 
 const props = defineProps<{
   name: string
+  brightness: number
   offsets: Record<keyof TilesCalibrationOffsets, number | ''>
   busy: boolean
   ready: boolean
@@ -14,6 +15,7 @@ const props = defineProps<{
   error: string
 }>()
 const emit = defineEmits<{
+  brightness: [percent: number]
   change: [key: keyof TilesCalibrationOffsets, value: number | '']
   pick: [kind: 'pivot' | 'ground']
   save: [mode: 'update' | 'copy', name?: string]
@@ -58,6 +60,20 @@ function submitCopy() {
     </header>
     <form @submit.prevent="submitCopy">
       <div class="calibration-body map-panel-scroll" role="region" aria-label="模型校准参数" tabindex="0">
+        <fieldset class="brightness" :disabled="busy || !ready">
+          <div class="brightness-heading">
+            <label for="model-brightness">模型亮度</label>
+            <output for="model-brightness">{{ brightness }}%</output>
+            <button type="button" class="text-button" :disabled="brightness === 100"
+              @click="emit('brightness', 100)">恢复 100%</button>
+          </div>
+          <div class="brightness-slider">
+            <span>暗</span>
+            <input id="model-brightness" type="range" min="50" max="200" step="1" :value="brightness"
+              :aria-valuetext="brightness + '%'" @input="emit('brightness', ($event.target as HTMLInputElement).valueAsNumber)" />
+            <span>亮</span>
+          </div>
+        </fieldset>
         <fieldset :disabled="busy">
           <legend>位置</legend>
           <p class="hint">可拖动地图手柄。正值向东、向北或向上。</p>
@@ -125,7 +141,14 @@ fieldset + fieldset { margin-top: 12px; }
 legend { padding: 0; font-weight: 600; }
 .calibration-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 label { display: grid; min-width: 0; gap: 4px; }
-input { width: 100%; min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid #d8e1ed; border-radius: 5px; color: inherit; }
+input:not([type="range"]) { width: 100%; min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid #d8e1ed; border-radius: 5px; color: inherit; }
+.brightness { padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.brightness-heading, .brightness-slider { display: flex; align-items: center; gap: 8px; }
+.brightness-heading label, .brightness-heading output { font-weight: 600; }
+.brightness-heading output { color: var(--blue); font-variant-numeric: tabular-nums; }
+.brightness-heading button { margin-left: auto; min-height: 28px; padding: 0 2px; font-size: inherit; }
+.brightness-slider { color: #53657e; }
+.brightness-slider input { flex: 1; min-width: 0; margin: 0; height: 26px; }
 .calibration-error { flex: 0 0 100%; max-height: 3.6em; overflow: auto; line-height: 1.2; color: #a33d32; overflow-wrap: anywhere; }
 .reference-action { gap: 6px; min-height: 30px; margin-top: 4px; }
 .copy-name { margin-top: 10px; }

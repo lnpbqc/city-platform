@@ -11,6 +11,7 @@ from app.services.layer_catalog import initialize_catalog
 from app.services.timeseries import ensure_timeseries
 from app.services.oem.worker import oem_queue
 from app.services.oem.management import management_queue
+from app.services.representation_runs import representation_queue
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
@@ -25,9 +26,11 @@ async def lifespan(application: FastAPI):
     await run_in_threadpool(render_queue.acquire)
     oem_queue.start()
     management_queue.start()
+    representation_queue.start()
     try:
         yield
     finally:
+        await run_in_threadpool(representation_queue.close)
         await run_in_threadpool(management_queue.close)
         await run_in_threadpool(oem_queue.close)
         await run_in_threadpool(render_queue.release)

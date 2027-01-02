@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
-import { ArrowRight, Building2, ChevronDown, CloudRain, ScanLine, Waves } from '@lucide/vue'
+import { ArrowRight, Brain, Building2, ChevronDown, CloudRain, ScanLine, Waves } from '@lucide/vue'
 
 const topics = [
   {
@@ -38,6 +38,15 @@ const topics = [
     scope: '适用于降雨和管网条件一致时的四方案对照及模拟演示。',
     model: '离散输送模型与全寿命评价，比较排水表现、费用和环境影响。',
     data: '导入的管网、节点和研究区数据，以及配置的降雨过程。台北信义和珠江新城提供演示数据包。',
+  },
+  {
+    id: 'urban-representation',
+    title: '城市区域常态表征分析',
+    icon: Brain,
+    intro: '登记区域表征模型包与数据包，查看校验、验证结果和逐网格空间表现。',
+    scope: '适用于不同城市和研究区域的常态表征学习下游验证。',
+    model: 'ComSRE、CURE，以及后续可登记的区域表征模型。',
+    data: '网格、POI、人流、OD、下游任务标签和模型权重按数据包登记。',
   },
 ] as const
 
@@ -126,7 +135,7 @@ h1 { margin: 0; font-size: clamp(22px, 2.2vw, 32px); font-weight: 680; }
   min-height: 480px;
   gap: 16px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: calc((100% - 16px) / 2);
 }
 
 .topic-card {

@@ -2,6 +2,7 @@ import { beforeEach, mock, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
+  CustomShader, CustomShaderTranslucencyMode, UniformType,
   BillboardGraphics, CallbackProperty, Cartesian3 as Vector, Cartographic as Wgs84Cartographic, Color, EasingFunction, Ellipsoid, IntersectionTests, Resource,
   Math as Wgs84Math, Matrix3, Matrix4 as RootMatrix, PerspectiveFrustum, Plane, PropertyBag, Quaternion, Ray, Transforms,
 } from 'cesium'
@@ -232,6 +233,7 @@ class Handler {
 }
 mock.module('cesium', {
   exports: {
+    CustomShader, CustomShaderTranslucencyMode, UniformType,
     ImageMaterialProperty: class { constructor(options) { Object.assign(this, options) } },
     Rectangle: { fromDegrees: (...bounds) => bounds },
     Viewer,
@@ -974,6 +976,46 @@ test('tiles calibration previews the same rigid matrix it returns for publicatio
   controller.destroy()
 })
 
+test('model brightness previews reuse the shader, preserve opacity and skip terrain, then cancel to the saved level', async () => {
+  const { controller, layer } = setup('3dtiles')
+  layer.tiles_align_to_terrain = false
+  const tile = new Cesium3DTileset()
+  tile.extras = { city_platform_brightness_percent: 120 }
+  tile.boundingSphere.center = Vector.fromDegrees(113.37, 23.04, 75)
+  tile.modelMatrix = RootMatrix.clone(RootMatrix.IDENTITY)
+  tileRequest.resolve(tile)
+  await controller.load(layer)
+  const shader = tile.customShader
+  assert.equal(shader.uniforms.u_modelBrightness.value, 1.2)
+  assert.equal(controller.beginTilesCalibration(layer, { moved() {}, invalidated() {}, notice() {} }), true)
+  assert.equal(controller.getTilesCalibrationBrightness(), 120)
+  assert.equal(controller.hasTilesCalibrationChanges(), false)
+  controller.updateTilesCalibrationBrightness(175)
+  assert.equal(controller.hasTilesCalibrationChanges(), true)
+  assert.equal(tile.customShader, shader)
+  assert.equal(shader.uniforms.u_modelBrightness.value, 1.75)
+  assert.deepEqual(await controller.prepareTilesCalibration(), { brightness_percent: 175 })
+  assert.equal(tilesSamples.length, 0)
+  layer.opacity = 0.4
+  controller.appearance(layer)
+  assert.equal(shader.isDestroyed(), true)
+  assert.equal(tile.customShader.uniforms.u_modelBrightness.value, 1.75)
+  assert.equal(tile.customShader.uniforms.u_modelOpacity.value, 0.4)
+  assert.equal(tile.style, undefined)
+  controller.updateTilesCalibrationBrightness(100)
+  assert.equal(tile.customShader, undefined)
+  assert.deepEqual(await controller.prepareTilesCalibration(), { brightness_percent: 100 })
+  controller.updateTilesCalibrationBrightness(120)
+  assert.equal(controller.hasTilesCalibrationChanges(), false)
+  controller.updateTilesCalibrationBrightness(50)
+  controller.endTilesCalibration()
+  const restored = tile.customShader
+  assert.equal(restored.uniforms.u_modelBrightness.value, 1.2)
+  controller.remove(layer)
+  assert.equal(restored.isDestroyed(), true)
+  controller.destroy()
+})
+
 test('tiles calibration samples the moved anchor and keeps the same relative height on flat ground', async () => {
   basemapTerrain = worldTerrain
   wgs84TilesNormals = true
@@ -1139,6 +1181,8 @@ test('flat deployment still saves yaw-only calibration with a zero terrain refer
   await controller.load(layer)
   assert.equal(controller.beginTilesCalibration(layer, { moved() {}, invalidated() {}, notice() {} }), true)
   const preview = controller.updateTilesCalibration({ east: 0, north: 0, up: 0, yaw: 6, pitch: 0, roll: 0 })
+  controller.updateTilesCalibrationBrightness(135)
+  assert.equal((await controller.prepareTilesCalibration()).brightness_percent, 135)
   assert.deepEqual((await controller.prepareTilesCalibration()).matrix, preview)
   assert.equal((await controller.prepareTilesCalibration()).terrain_anchor.height, 0)
   controller.destroy()

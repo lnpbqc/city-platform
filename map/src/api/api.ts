@@ -194,11 +194,12 @@ export const getAssetVersions = (id: string) =>
   request<AssetVersionRecord[]>(`/api/assets/${encodeURIComponent(id)}/versions`)
 export const getAssetVersion = (id: string, version: string, signal?: AbortSignal) =>
   request<AssetVersionRecord>(`/api/assets/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}`, { signal })
-export type TilesCalibrationInput = {
+export type TilesCalibrationChanges =
+  | { matrix: number[]; terrain_anchor: TilesGroundAnchor; brightness_percent?: number }
+  | { brightness_percent: number; matrix?: never; terrain_anchor?: never }
+export type TilesCalibrationInput = TilesCalibrationChanges & {
   base_version: string
   base_revision: number
-  matrix: number[]
-  terrain_anchor: TilesGroundAnchor
 } & ({ mode: 'update' } | { mode: 'copy'; name: string })
 export const calibrateTiles = (id: string, body: TilesCalibrationInput) =>
   request<AssetVersionRecord>(`/api/assets/${encodeURIComponent(id)}/versions/calibrate`, {

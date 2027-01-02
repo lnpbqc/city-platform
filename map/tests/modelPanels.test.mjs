@@ -45,10 +45,11 @@ test('model layer cards use calibration as the only height control and retain co
 test('calibration separates position and rotation and enables both save actions for a yaw-only edit', async () => {
   const panel = await component('../src/components/map/TilesCalibrationPanel.vue')
   const props = {
-    name: layer.name, offsets: { east: 0, north: 0, up: 0, yaw: 6, pitch: 0, roll: 0 },
+    name: layer.name, brightness: 135, offsets: { east: 0, north: 0, up: 0, yaw: 6, pitch: 0, roll: 0 },
     busy: false, ready: true, saveReady: true, canPick: false, message: '', error: '',
   }
   const html = await renderToString(createSSRApp(panel, props))
+  assert.match(html, /模型亮度[\s\S]*135%[\s\S]*恢复 100%[\s\S]*type="range" min="50" max="200" step="1" value="135"[\s\S]*<legend>位置/)
   assert.match(html, /<legend>位置<\/legend>[\s\S]*选择模型贴地点（可选）[\s\S]*<legend>旋转<\/legend>[\s\S]*另选旋转中心/)
   assert.doesNotMatch(html, /<button[^>]*disabled[^>]*>(更新原资产|另存为新资产)<\/button>/)
   const unchanged = await renderToString(createSSRApp(panel, { ...props, offsets: { ...props.offsets, yaw: 0 }, saveReady: false, canPick: true }))
